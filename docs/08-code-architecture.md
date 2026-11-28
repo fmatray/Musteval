@@ -181,13 +181,14 @@ Six triggers, one implementation, and not one of them includes an `agent` header
 ### 1.3 Ports: the complete set
 
 A port is a function-pointer type owned by its **caller**, implemented by a **lower**
-module or by `app`, and registered at boot. Nothing else. There are four.
+module or by `app`, and registered at boot. Nothing else. There are five.
 
 | Port | Owner (defines) | Implementer | Because |
 |---|---|---|---|
 | `sched_submit_fn` | `sched` | `app`, by calling `agent_submit` | breaks Cycle B |
-| `mqtt_sink_t` | `mqtt` | `sched` → `agent` (via `agent_submit`) | breaks Cycle A |
-| `tool_provider_t` | `tools` | one per domain (see §4) | a domain registers; `tools` does not include it |
+| `mqtt_sink_fn` | `mqtt` | `sched` → `agent` (via `agent_submit`) | breaks Cycle A |
+| `tools_todo_port_t` | `tools` | `agent` (`todo_port_apply`) | the `todo` tree is `agent`'s (L3); `tools` is L2 and may not call upward |
+| `tools_ask_port_t` | `tools` | `agent` (`agent_ask_call`) | a blocking question needs a task and the link, neither of which `tools` may own |
 | `link_sink_t` | `link` | `app` | frames route to `agent` or `sched` by `type`; `link` must not know which |
 
 ```c
@@ -197,11 +198,11 @@ typedef struct {
 } link_sink_t;
 ```
 
-Four ports for fifteen modules, and no port exists without a named cycle or a named
-consumer that cannot include the module directly. Adding a fifth requires saying which
+Five ports for fifteen modules, and no port exists without a named cycle or a named
+consumer that cannot include the module directly. Adding a sixth requires saying which
 of those two it is.
 
-A fifth, `clock_iface_t`, was designed and then deleted: an earlier draft put `clock`
+A sixth, `clock_iface_t`, was designed and then deleted: an earlier draft put `clock`
 at L1, which forced a port so that L1 peers could reach it. Moving `clock` to L0 (§1)
 removed that port and its four call sites. Recorded here so the next person does not
 reinvent it.
@@ -210,7 +211,7 @@ reinvent it.
 
 No dependency-injection framework, no vtables for their own sake, no `void *`
 contexts where a concrete type will do. ESP-IDF in C already gives direct calls and
-link-time composition; a function pointer earns its indirection only at the four
+link-time composition; a function pointer earns its indirection only at the five
 points above. Everywhere else, call the function.
 
 ---
@@ -305,27 +306,33 @@ The two things a user extends are tools and skills. Both follow one recipe.
 
 ### 4.1 Adding a built-in tool
 
-A tool domain is one file, not one tool. `docs/tools/` already organises them this way
-(`gpio.md` holds `gpio.read` and `gpio.write`); the code mirrors it.
+A tool domain is one doc, not one code file. `docs/tools/` organises them this way
+(`gpio.md` holds `gpio.read` and `gpio.write`), and `components/tools/` mirrors it
+with **one dispatcher file**.
 
-```c
-/* components/tools/src/domains/gpio.c */
-static const tool_provider_t gpio_provider = {
-    .prefix   = "gpio",
-    .gate     = TOOL_GATE_DANGEROUS,          /* or TOOL_GATE_NONE */
-    .present  = gpio_present,                 /* NULL = always present */
-    .dispatch = gpio_dispatch,
-};
-TOOL_DOMAIN_REGISTER(gpio_provider);
-```
+The registry is `tools_spec.c`: a static table of `tools_builtin_t`, one row per
+tool, each carrying its name, description, gate and JSON schema. `tools.c` holds the
+dispatch — a `strcmp` chain over the 28 names that calls one `call_<name>` function
+per tool. There is no per-domain file, no linker-section registration and no
+`present` hook; adding a tool is a row in `tools_spec.c`, a `call_*` function in
+`tools.c`, and its entry in `04-protocol.md` §2.1's catalogue and `docs/tools/`.
 
-`TOOL_DOMAIN_REGISTER` is a linker-section macro: a domain that is not compiled in
-simply is not present, with no registry to edit. Adding a tool means **one new file**
-in `src/domains/`, which is the entire modularity claim made concrete.
+A tool that needs a lower module (`tools` is L2) includes it directly —
+`tools.c` includes `geo.h` and `mqtt.h` and calls `geo_locate` and `mqtt_publish`
+itself. That is the ordinary downward edge §1.1 permits. What `tools` may **not** do
+is call upward, which is why the `todo` tree, which lives in `agent` (L3), reaches
+the dispatcher through the `tools_todo_port_t` port that `app` installs
+(`tools.h`), never a direct include.
+
+The consequence for the M5 independence criterion: `geo` and `mqtt` are hard
+dependencies of `tools`, so removing either fails the **link**, not a `present` hook.
+An earlier revision of this section described a `tool_provider_t` registry with a
+`TOOL_DOMAIN_REGISTER` macro and a `src/domains/` layout; none of that was ever
+built, and the row in §6 that repeated it has been corrected to match the code.
 
 The shared work — argument validation, the gate check, the result envelope, the
 `agent.tool` / `agent.tool_result` frames, the `sys.tool_calls` counter, error
-mapping — lives in `tools` and is written once for all 27 built-ins.
+mapping — lives in `tools` and is written once for all 28 built-ins.
 
 ### 4.2 Adding a declarative tool
 
@@ -477,22 +484,25 @@ Concrete, because "modular" alone is unfalsifiable. Four properties, each with a
 
 | Property | Statement | Test |
 |---|---|---|
-| Independence | Compiling with `geo` removed still builds and boots | Delete the component; `idf.py build` succeeds and `geo.locate` is refused as `E_CONFIG` rather than crashing. `mqtt` is *not* removable — `tools` owns `mqtt.publish`, so removing it must fail the build at the domain's `present` hook, not at link time |
+| Independence | Compiling with `geo` removed still builds and boots | Delete the component and its `#include`/call sites in `tools.c`; `idf.py build` succeeds and `geo.locate` is gone from the registry. `mqtt` is *not* removable without editing `tools`: `call_mqtt_list` and `call_mqtt_publish` call it directly, so removing the component fails the **link**, not a `present` hook (§4.1) |
 | Substitutability | `geo` can be replaced by a stub returning a fixed fix | Link the stub; `geo.locate` result shape unchanged |
-| Locality of change | Adding a tool touched one domain file and no callers | Diff shows one new file plus its registry line |
+| Locality of change | Adding a tool touches the registry, the dispatcher, its doc and its protocol row | Diff shows one `tools_spec.c` row, one `call_*` in `tools.c`, one `docs/tools/` entry and one `04` §2.1 row. It is **not** one file: the dispatch is a `strcmp` chain in `tools.c`, not per-domain files (§4.1) |
 | Testability | The agent loop's tool dispatch runs with a mock `llm` | Host test binary calls `agent_submit` with a canned response |
 
 The `geo`/`mqtt` asymmetry is worth stating plainly: a module is removable only if no
 frozen tool, command or config key depends on it. `geo` qualifies because `geo.locate`
-is a single gated command that can refuse. `mqtt` does not, because `mqtt.publish`,
-`mqtt.status` and the `mqtt_message` trigger are all frozen surface. Writing the test
-this way is what stops "modular" from being claimed for a module that cannot be
-removed.
+is a single gated command that can refuse, so removing it means deleting one call site.
+`mqtt` does not, because `mqtt.publish`, `mqtt.status` and the `mqtt_message` trigger
+are all frozen surface. Writing the test this way is what stops "modular" from being
+claimed for a module that cannot be removed.
 
-The third is the one that pays repeatedly. It held for the five tools added most
-recently only because `docs/tools/` forced the one-file-per-domain shape early; that
-is why the code follows the documentation's file boundaries rather than inventing its
-own.
+Locality of change is the weakest of the four, and it is stated as it is rather than as
+it was hoped. `docs/tools/` groups tools by domain and the contracts are per-domain, but
+the code keeps one registry and one dispatcher, so a new tool touches four places. That
+is a deliberate trade for a 28-row static table in a firmware image with no dynamic
+loading: the linker-section design that would have made it one file was never built,
+because a `strcmp` chain over 28 names costs less than the registration machinery it
+would have replaced.
 
 ---
 
@@ -502,7 +512,7 @@ Recorded so they are not reintroduced as "just one more layer".
 
 - **No dynamic module loading.** No Lua, no scripting, no `.so`-style plugin ABI.
   Declarative tools cover user extension; anything more is a different product.
-- **No event bus.** Modules call four ports. A publish/subscribe broker would let any
+- **No event bus.** Modules call five ports. A publish/subscribe broker would let any
   module reach any other and would make the §2 dependency law unenforceable.
 - **No dependency-injection container.** `app` is the composition root and calls
   `*_start()` directly.

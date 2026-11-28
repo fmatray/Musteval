@@ -225,7 +225,7 @@ Full catalog, fields and state machine: `docs/04-protocol.md`.
 
 ## 7. Frozen tool surface
 
-This section freezes the **set**: which twenty-seven built-ins exist, plus the two
+This section freezes the **set**: which twenty-eight built-ins exist, plus the two
 non-built-in sources. It does not state gates, arguments or result shapes - those
 live in one place each.
 
@@ -254,7 +254,7 @@ someone turns it on. The
 like `i2c.scan` and `i2c.read` (`tools/i2c.md`).
 
 Declarative: any `/tools/*.json` becomes a tool of the same name. MCP: namespaced
-`mcp.<server_id>.<tool_name>`. Both are additional to the twenty-seven and neither can
+`mcp.<server_id>.<tool_name>`. Both are additional to the twenty-eight and neither can
 shadow a built-in.
 
 Shipped-by-default declarative tools, user-editable files rather than built-ins:

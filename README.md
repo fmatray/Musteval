@@ -44,11 +44,13 @@ The full specification is located in the `docs/` directory:
 - [09 Bridge Architecture](docs/09-bridge-architecture.md) - Bridge layering, the protocol module, ports, and reuse boundaries.
 - [10 Test Agent](docs/10-test-agent.md) - Fake device over a pty: validating peer for hardware-free bridge testing.
 - [11 Acceptance M1 M2](docs/11-acceptance-M1-M2.md) - Hand-run procedure for the M1 and M2 criteria.
-- [12 Acceptance M3](docs/12-acceptance-M3.md) - Hand-run procedure for the M3 criteria, and the two that have no route yet.
+- [12 Acceptance M3](docs/12-acceptance-M3.md) - Hand-run procedure for the M3 criteria, and the two that still need a network.
 - [13 Acceptance M4](docs/13-acceptance-M4.md) - Hand-run procedure for the M4 criteria, and why the tool surface needs a live provider.
 - [14 Class Diagrams](docs/14-class-diagrams.md) - Every bridge class and firmware `typedef`, with methods, fields and source links.
 - [15 Command Reference](docs/15-command-reference.md) - Every slash command and form, alphabetically, with its arguments and frame.
 - [17 UX Rules](docs/17-ux-rules.md) - The rules every screen, modal and keybinding is held to: keys, colour, hint lines, modals, filtering, onboarding, empty states.
+- [18 Acceptance M5](docs/18-acceptance-M5.md) - Hand-run procedure for the M5 criteria, and which need a power meter, a broker or a day of uptime.
+- [19 Acceptance M6](docs/19-acceptance-M6.md) - Hand-run procedure for the M6 criteria, and which need a live broker or provider.
 - [Tools](docs/tools/README.md) - Per-domain tool contracts: arguments, results, schemas.
 
 ## Quickstart (intended)

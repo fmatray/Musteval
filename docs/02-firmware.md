@@ -45,7 +45,7 @@ single illegal edge — outbound halves by direction, inbound halves by ports:
   by L2, so runs start through the `agent_submit_fn` port installed by `app`.
 
 `docs/08-code-architecture.md` §1 is the normative statement of the law and §1.3 lists
-all four ports.
+all five ports.
 
 ## 2. Public APIs (Internal Contract)
 
@@ -450,7 +450,7 @@ Tool definitions are assembled at run start; the assembly rules and the
 per-tool schemas are in §7.1 and `docs/tools/`.
 
 **Capacity.** The assembled body — system prompt, tool array and history — must fit
-one fixed buffer. The tool array alone is about 6 KiB for the frozen 27-tool
+one fixed buffer. The tool array alone is about 6.4 KiB for the frozen 28-tool
 registry and the system prompt may be up to 8 KiB, so the body buffer is 32 KiB
 (`LLM_BODY_MAX`, equal to `NET_BODY_MAX`, the largest reply the transport holds).
 The history has its own smaller cap, because a history allowed to fill the body
@@ -566,6 +566,20 @@ module hands it a JSON body built with the `store` helpers.
   filled by `app`.
 - `ping` is answered inside `link_task` and never reaches the sink, so the
   keepalive costs no handler round-trip.
+- `link_close()`: close the port after a refused handshake (`04-protocol.md` §3.1).
+  `link_task` stops framing inbound bytes, so `ping` stops being answered too — it is
+  answered inside the task, above the sink, and a refusal that still answered it would
+  leave the port observably open. Already-queued output still leaves, and the task
+  keeps running: tearing down the CDC driver would pull it out from under the console
+  writer every task logs through, and a reflash is the documented way back.
+- `link_set_status_source(fn)`: how `app` supplies the §3.9 `status` body the reader
+  task pushes when idle (`04-protocol.md` §3.9). `link_task` calls it every 30 s of
+  no traffic with a fresh id; the push is skipped while the handshake is pending or
+  the port is closed, so a `LINK_WAIT` peer sees silence. The body comes from the one
+  builder the `status` command also uses, so a push and a reply cannot disagree.
+- `link_status_mark_pushed()`: stamp the idle deadline after `app` emits the
+  post-handshake push that §3.9 also mandates, so the next 100 ms timeout does not
+  repeat it.
 - `link_log_frame(tag, msg, msg_cap, level, ts, t_ms, out, out_cap, written)`
   redacts `msg` in place before framing it (`06-security.md` §7 rule T2, `04` §3.10).
   The builder is the one path a log line takes off the device, so the scrub sits
@@ -749,12 +763,18 @@ typedef esp_err_t (*agent_submit_fn)(const char *source, const char *prompt,
                                      agent_run_done_cb on_done, void *user);
                                       /* sched/tools own, agent implements */
 
-typedef struct {
-    const char *prefix;
-    bool       (*present)(void);
-    esp_err_t  (*dispatch)(const char *name, const json_node_t *args,
-                           json_doc_t **result);
-} tool_provider_t;                    /* tools owns, each domain implements */
+typedef struct {                      /* tools owns, agent implements */
+    esp_err_t (*apply)(const json_node_t *args, json_doc_t **out, char *why,
+                       size_t why_cap, void *ctx);
+    void *ctx;
+} tools_todo_port_t;
+
+typedef struct {                      /* tools owns, agent implements */
+    esp_err_t (*ask)(const char *question, const json_node_t *options,
+                     char *answer, size_t answer_cap, const char **code,
+                     char *why, size_t why_cap, void *ctx);
+    void *ctx;
+} tools_ask_port_t;
 
 typedef struct {
     void (*on_frame)(const json_node_t *frame);
@@ -764,8 +784,9 @@ typedef struct {
 | Installer | Installed | Call site |
 |---|---|---|
 | `mqtt_set_sink()` | `sched` via `app` | every inbound MQTT message |
-| `sched_set_submit()` | `agent_submit` via `app` | every trigger that starts a run |
-| `tools_set_submit()` | `agent_submit` via `app` | `event.emit` starting a run |
+| `sched_set_submit()` | `agent_submit` via `app` | every fired task that starts a run |
+| `ctx.todo.apply` | `agent`'s `todo_port_apply` | the `todo` tool's tree |
+| `ctx.ask.ask` | `agent`'s `agent_ask_call` | the `ask` tool's blocking question |
 | `link_set_sink()` | `app` | every inbound frame, routed by `type` |
 
 A module never includes a header from a higher layer to reach one of these. `app` is
@@ -1261,7 +1282,7 @@ Two built-in schemas nest: `task.set` and `todo`. The `task.set` `task` object
 mirrors `/tasks.json` verbatim (`03-config.md` §Task schema) so the model authors a
 task in the shape the file stores, and `todo`'s `list` is an array of `{phase, items}`
 objects next to an `op` enum (`tools/todo.md`). `sys.diagnostics` takes one optional
-`scope` enum (`tools/sys.md`); the other twenty-three built-ins take a flat object of
+`scope` enum (`tools/sys.md`); the other twenty-four built-ins take a flat object of
 scalars, and no schema uses `oneOf`, `anyOf`, or `$ref`. That subset is
 all any provider in the compatibility table is guaranteed to accept.
 

@@ -181,7 +181,18 @@ Goal: Full automation, remote capabilities, and final security audit.
   - `event.emit` emits `agent.event` frame with correct `task_hits` count.
   - Soak: 24h runtime with randomized scheduled tasks and prompts; no memory leaks or crashes.
   - Energy: a USB power meter on the 5 V rail reads idle-with-link, idle-without-link and peak-during-LLM. Idle-with-link must stay under 120 mA and peak under the brownout threshold implied by `01-hardware.md` §5. DFS is enabled and observable as `esp_pm` reporting 80 MHz at idle and 160 MHz during a run. A miss is the only trigger for the conditional light-sleep path in `08-code-architecture.md` §5.4 — it is not built speculatively.
-  - Dependency law: a CI grep finds no include of a higher-layer header from any component, and no same-layer include except the seven permitted edges (five at L0, two at L2 — `08-code-architecture.md` §1.1, marked `*` in `02-firmware.md` §1). Removing `geo` from the build still produces a booting firmware; removing `mqtt` must fail the build at the `mqtt.publish` domain's `present` hook rather than at link time (`08-code-architecture.md` §6).
+  - Dependency law: the firmware half of `08-code-architecture.md` §1.1 is asserted
+    by `bridge/tests/test_architecture.py` rather than by a CI grep: no include of a
+    higher-layer header from any component, and no same-layer include except the
+    seven permitted edges (five at L0, two at L2 — `08-code-architecture.md` §1.1,
+    marked `*` in `02-firmware.md` §1). Removing `geo` from the build still produces
+    a booting firmware, but not without editing `tools.c`: `tools` calls
+    `geo_locate` directly, so §6's older "remove the component and rebuild" recipe
+    is understated. Removing `mqtt` fails the **link**, not a `present` hook; there
+    is no `present` hook, and §4.1/§6 were corrected to say so.
+
+`docs/18-acceptance-M5.md` records which rows are host-proven and which need a
+power meter, a live MCP server or a 24 h run.
 
 ### M6: MQTT, Geolocation & Task Authoring
 Goal: Enable asynchronous external triggers and agent-managed task persistence.
@@ -210,6 +221,9 @@ Goal: Enable asynchronous external triggers and agent-managed task persistence.
   - Sandbox delete bound: `sandbox.delete` on a non-empty directory returns `E_CONFIG` and the directory keeps its entries.
   - Sandbox oversized read: `sandbox.read` of a file above the read cap returns `truncated:true`, and the bridge refuses to open it for editing.
 - **Non-goals**: MQTT 5 properties, QoS 2, automatic LLM ingestion of broker payloads.
+
+`docs/19-acceptance-M6.md` records which rows are host-proven and which need a live
+broker, a provider key or a filesystem round trip.
 
 ## 2. Requirement Traceability
 

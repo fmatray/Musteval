@@ -167,7 +167,7 @@ the bridge shows a version mismatch banner and refuses to send `prompt`.
 `capabilities.streaming` is always `false` in v1 (overview D8).
 
 `capabilities.tools` is the set the model can call **at this moment**, not a
-compile-time constant. It is built from the 27 built-ins
+compile-time constant. It is built from the 28 built-ins
 (`00-overview.md` §7) plus the declarative tools loaded from `/tools/*.json` and the
 MCP tools discovered at run start, then subtracted by two runtime conditions: the name
 is in `tools.disabled` (`03-config.md` §Full schema), or it is one of

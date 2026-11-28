@@ -4,11 +4,12 @@
 exercises what can be exercised against a real board today. Each action is a
 checkbox and names the surface it touches.
 
-Four of M3's five criteria cannot be fully reached from the bridge: the failover
-half, the `ntp_synced` event, the prompt run, and the TLS and fallback pair. Each
-is stated as a gap in place, with the reason and the milestone that closes it,
-rather than given a procedure that would not prove it. The firmware host suite
-covers the logic underneath.
+Two of M3's five criteria cannot be fully reached from the bridge on a host without
+a provider: the failover half (needs a second access point) and the TLS and fallback
+pair (needs a network and a resolvable key). The other three — the `ntp_synced`
+event, the prompt run, and the clock discipline — ship; where the board can show
+them, the procedure below shows them, and where it cannot, the reason is stated in
+place. The firmware host suite covers the logic underneath.
 
 Run from the repository root, with the board on `/dev/ttyACM0` and the venv
 present (`.venv/bin/python`). Commands are shown exactly as typed.
@@ -120,15 +121,19 @@ the behaviour, and neither is a fault:
   `uptime_s: 65`, `time.unix: 60179`. So it runs, and it is not the real time.
   `time.synced: false` says that outright; there is no other field that does.
 
-### Gap: `ntp_synced` does not fire
+### `ntp_synced` fires, and `sched` consumes it
 
-`07-roadmap.md` §M3 requires the `ntp_synced` event. The event is a task trigger,
-and the task engine is `sched`, which lands in M5; the boot sequence logs
-`boot stops before the scheduler`. No code in `firmware/` emits the trigger today:
-`clock` records the first successful sync in a module flag and nothing reads it.
-The clock's timekeeping is proven on the host (`test_m3.c`: "the clock sync
-interval is clamped to 60..86400 s"), and `clock_synced` is proven here by
-`time.synced`. The event itself has no consumer until M5.
+`07-roadmap.md` §M3 requires the `ntp_synced` event. It shipped with M5's scheduler:
+`main.c` calls `sched_trigger_bare(SCHED_TRIGGER_NTP_SYNCED)` from the clock task as
+soon as the first sync lands, and `sched` matches it against a task whose trigger is
+`ntp_synced`. The clock's timekeeping is proven on the host (`test_m3.c`: "the clock
+sync interval is clamped to 60..86400 s"), and `clock_synced` is proven here by
+`time.synced`. The trigger itself is proven by `test_m5.c`, which drives
+`sched_trigger_bare` against a stored task; the live half needs a synced clock, which
+this host cannot provide.
+
+An earlier revision of this file claimed no code in `firmware/` emitted the trigger.
+That was true when M3 was written and false from M5 on.
 
 ### Gap: clock discipline needs a synced clock
 
@@ -153,32 +158,33 @@ has never answered a call reports `null`, and that is not a fault.
 - [X] `bin/bridge --send "/sys status"` keeps `llm.calls_hour: 0` and
       `llm.calls_day: 0`. Nothing charges the budget until a call is attempted.
 
-### Gap: prompt → `agent.start` → `agent.final`
+### `prompt` → `agent.start` → `agent.final` runs
 
 `07-roadmap.md` §M3 requires a non-streaming prompt to run to `agent.final`. The
-agent loop is `07-roadmap.md` §M4, and the device says so:
+loop shipped as `07-roadmap.md` §M4, and `13-acceptance-M4.md` §M4.1 exercises it on
+the board: four prompts, one `agent.start` and one terminal frame each, the runs
+serialized rather than interleaved.
 
-- [X] `bin/bridge --send "hello"` prints `{'code': 'E_INTERNAL', 'message': 'agent
-      loop not implemented before M4', 'retryable': True}`.
+What M3 could not show is a call leaving the device. That is still a provider
+dependency, not a missing feature: `agent.c` calls `llm_query` (`:947`, `:961`,
+`:1459`), so the request body, the escaping, the endpoint append and the chain walk
+that `test_m3.c` pins are the code the board actually runs. An earlier revision of
+this file quoted `{'code': 'E_INTERNAL', 'message': 'agent loop not implemented
+before M4'}`; that string exists nowhere in `firmware/` and was removed with the
+placeholder it described.
 
-`llm_query` exists and is tested on the host, but nothing in `firmware/` calls it.
-The request body, the escaping, the endpoint append and the chain walk are proven
-by `test_m3.c` ("the request body has the frozen shape", "prompt text is escaped
-into the request body", "a control byte is escaped as a unicode escape", "a body
-that does not fit is refused, not truncated", "extra_body members join the request
-object", "tools are sent only when offered", "the endpoint appends
-/chat/completions verbatim", "the provider chain is walked once"). What is not
-proven anywhere is a call leaving the device, because no command can start one.
-
-### Gap: TLS refusal and provider fallback
+### TLS refusal and provider fallback
 
 Both criteria (`E_LLM_UNAVAILABLE` on a self-signed certificate; the second
-provider used transparently) are properties of a call, and no call can be started.
-The verification itself is unconditional in code: `net_post` attaches
-`esp_crt_bundle`, and there is no path that disables it, so there is no plaintext
-fallback to find. A reader who wants the negative half can break the chain instead
-of the certificate — point `llm.providers.0.base_url` at a host that refuses, and
-the fallback walks to provider 2. That still needs an associated network.
+provider used transparently) are properties of a call. The call can be started from
+the bridge now that the loop ships; what is still missing is a network this host can
+reach, so the on-target run needs credentials.
+
+The code half is unconditional: `net_post` attaches `esp_crt_bundle`, and there is no
+path that disables it, so there is no plaintext fallback to find. To see the negative
+half without a bad certificate, point `llm.providers.0.base_url` at a host that
+refuses, and the fallback walks to provider 2. An earlier revision of this file said
+no call could be started; that stopped being true at M4.
 
 ## M3.4 The spend cap is boot-only, and the reply says otherwise
 

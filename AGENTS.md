@@ -41,7 +41,7 @@ Five suites, one per kind of thing that can break. Each has an owner, a command,
 | Bridge end to end | host | `link` + `client` + `ui` over a real serial device, no board | `uv run pytest bridge/tests/e2e` (the fixture starts `bridge/tools/test_agent.py`) |
 | Test agent | host | `bridge/tools/test_agent.py`: the `10-test-agent.md` §5 ladder and §6 replies, including every refusal | `uv run pytest bridge/tests/test_test_agent.py` |
 | Firmware host | host, `linux` target | pure logic: NDJSON codec, config schema, tool-argument validation, skill and geo parsing, and the `store` decision helpers (`store_delete_action`, `store_move_verdict`, `store_path_is_under`, `store_is_staging_entry`) | `idf.py --preview set-target linux build`, then run the produced unity binary; coverage via `firmware/test_host/coverage.sh` (gate 98% line) |
-| Firmware on target | XIAO ESP32-S3 | NVS and `secrets`, GPIO and ADC, scheduler timers, WiFi failover, brownout, boot guard | Not built yet: `firmware/test/on_target/` does not exist, so hardware-bound facts are proven today by a scripted board probe over `/dev/ttyACM0` and recorded in the reply. A suite lands with pytest-embedded |
+| Firmware on target | XIAO ESP32-S3 | NVS and `secrets`, GPIO and ADC, scheduler timers, WiFi failover, brownout, boot guard, `link_token` handshake | No pytest-embedded suite yet. `firmware/test/on_target/` holds stdlib probe scripts run against `/dev/ttyACM0` (`probe_link_token.py` covers the five `04` §3.1 arms), one hard reset between scenarios and no reflash, so a scenario that needs new firmware says so; each run is recorded in the reply. A pytest-embedded suite replaces them when it lands |
 
 A module that calls ESP-IDF hardware APIs is not forced onto the host: its firmware-side unit test is the on-target suite. Writing a host test for it means testing a stub, which proves nothing about the code that ships.
 
@@ -275,7 +275,21 @@ A step that cannot run yet is named in the commit body, not silently skipped.
    step that cannot run yet is named in the commit body` already covers. It is a
    `pipx` install, not a project dependency, because it is a check on the sources,
    not something they import.
-8. **Clean tree.** No scratch scripts, no unused scaffold, no coverage output, no
+8. **Reflash.** If anything under `firmware/` is modified, the board **MUST** be
+   reflashed before the reply that claims the change is done, so the running board is
+   the tree that was just built. No exemption for a host-only or test-only edit: the
+   rule is about the directory, and a rule carrying a carve-out is a rule that gets
+   skipped. Run `idf.py -p /dev/ttyACM0 -b 921600 flash` from `firmware/`.
+   `01-hardware.md` §10 has the esptool version this board needs (IDF's 4.12 stalls at
+   `Running stub...`) and the two traps in the sequence. The host suite builds the
+   `linux` target, which is never what ships, and it leaves `dependencies.lock` and
+   `sdkconfig` on that target, so restore both to `esp32s3` first
+   (`firmware/test_host/` owns `set-target`, per Lessons). The flashed NVS survives a
+   reflash, so a `userfs` image is re-written only when the filesystem changed
+   (`01-hardware.md` §10). A missing board is the one case that skips it, and then the
+   flash is named in the reply as the step that could not run — never passed over in
+   silence.
+9. **Clean tree.** No scratch scripts, no unused scaffold, no coverage output, no
    `.env`. Delete what was only there to help.
 
 A commit that touches a frozen contract without moving the doc, or moves the doc

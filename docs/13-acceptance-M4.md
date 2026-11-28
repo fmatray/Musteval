@@ -197,7 +197,7 @@ so each line below is a real round trip: `agent.tool` â†’ `agent.tool_result` â†
 | `memory.list` | the key set |
 | `sys.diagnostics` | `free_heap`, `min_free_heap`, `uptime_s`, `tool_calls` |
 | `todo` `init` | the phase/task tree back |
-| `task.list` | `E_TOOL` "the scheduler is not implemented before M5" |
+| `task.list` | `{"tasks":[]}` on a board whose image ships no `/tasks.json` (the scheduler shipped in M5; the empty schedule is a success, not a refusal) |
 
 Refusals, which are criteria too, answered `ok:false` with the documented code:
 
@@ -454,9 +454,9 @@ the command in `AGENTS.md`'s Test Strategy table: `cd firmware/test_host`, remov
 `idf.py -DCOVERAGE=ON build`.
 
 - [X] `cd firmware/test_host && ./build/musteval_test_host.elf` prints
-      `215 Tests 0 Failures 0 Ignored`. The M4 cases are the ones tagged `[m4]` in
+      `487 Tests 0 Failures 0 Ignored`. The M4 cases are the ones tagged `[m4]` in
       `main/test_m4.c`, and every name this file quotes is in that binary's output.
-- [X] `./coverage.sh` passes its 80 % line gate, reporting 92 % over the
+- [X] `./coverage.sh` passes its 98 % line gate, reporting 98 % over the
       host-built sources.
 
 The image built after these fixes is 1 176 901 bytes: 37.4 % of the 3 MiB `factory`
