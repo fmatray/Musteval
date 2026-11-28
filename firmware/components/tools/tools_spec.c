@@ -66,6 +66,9 @@
 #define S_NET_PING "{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"router\",\"llm\",\"ntp\"]}},\"required\":[\"target\"]}" /* tools/net.md */
 
 /* `00-overview.md` §7 order, and the gate per tool from `06-security.md` §6. */
+/* `docs/tools/qr.md` §Schema: byte-equivalent to the documented fence to pass doc tests. */
+#define S_QR "{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\",\"enum\":[\"url\",\"text\",\"vcard\",\"email\",\"phone\",\"sms\",\"event\",\"geo\"]},\"text\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"org\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"phone\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"address\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"},\"start\":{\"type\":\"string\"},\"end\":{\"type\":\"string\"},\"location\":{\"type\":\"string\"},\"lat\":{\"type\":\"number\"},\"lon\":{\"type\":\"number\"}},\"required\":[\"type\"]}" /* tools/qr.md */
+
 static const tools_builtin_t BUILTINS[TOOLS_MAX_BUILTINS] = {
     {"gpio.read",  "Read the digital level (0 or 1) of a header GPIO pin.", TOOLS_GATE_NONE, S_PIN},
     {"gpio.write", "Drive a header GPIO pin high (1) or low (0) once.", TOOLS_GATE_DANGEROUS, S_PIN_LEVEL},
@@ -93,11 +96,12 @@ static const tools_builtin_t BUILTINS[TOOLS_MAX_BUILTINS] = {
     {"memory.delete", "Delete one durable memory entry.", TOOLS_GATE_NONE, S_MEM_DELETE},
     {"sys.diagnostics", "Read a projected subset of device health counters.", TOOLS_GATE_NONE, S_SYS_DIAG},
     {"net.ping", "Probe the router, the LLM provider or the NTP server with ICMP echo from the device.", TOOLS_GATE_NONE, S_NET_PING},
+    {"qr.make", "Build a QR payload string from a URL, contact, email, phone, SMS, event, place or text.", TOOLS_GATE_NONE, S_QR},
     {"ask", "Ask the person at the bridge one question and wait for the answer.", TOOLS_GATE_NONE, S_ASK},
 };
 
 _Static_assert(sizeof BUILTINS / sizeof BUILTINS[0] == TOOLS_MAX_BUILTINS,
-               "the frozen surface is twenty-seven built-ins (`00-overview.md` §7)");
+               "the frozen surface is twenty-eight built-ins (`00-overview.md` §7)");
 
 const tools_builtin_t *tools_builtins(size_t *count)
 {

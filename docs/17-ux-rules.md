@@ -64,8 +64,13 @@ Semantic slots come from the Textual theme the application is running (`app.curr
 not from hard-coded hex in a widget, so a terminal in a light theme gets a light palette
 and a contrast that still holds. A widget that draws in CSS writes `$error` and lets the
 stylesheet resolve it; a line written into a `RichLog` draws through Rich, which does not
-parse CSS variables, so it resolves `app.current_theme.error` itself. The one fixed colour
-is the splash gradient, which is the identity mark rather than chrome.
+parse CSS variables, so it resolves `app.current_theme.error` itself. Two fixed colours
+are the exceptions, both because the artefact rather than the chrome defines them: the
+splash gradient, which is the identity mark, and the `QrModal`'s code, which is a QR
+symbol and is therefore dark modules on a light field whatever the theme
+(`05-bridge.md` §5.10). The code is the stricter case: a symbol drawn inverted is a
+different symbol to many decoders, so following the theme would break the one thing the
+modal exists to do.
 
 The chat pane's seven kinds and the colour each one takes are `05-bridge.md` §5.1's table; this
 section owns only the slots those kinds resolve to.

@@ -34,6 +34,7 @@ from .help import COMMANDS, CommandSuggester, Completion, help_tabs, options
 from .history import PromptHistory, history_path
 from .logs import LogBuffer, LogFilter, render_log_line
 from .modals import (
+    QrModal,
     ContextModal,
     Working,
     HelpModal,
@@ -83,6 +84,7 @@ from .render import (
     render_tool_call,
     tool_table,
     render_tool_result,
+    qr_result_line,
     sanitize,
     template_names,
     template_text,
@@ -92,6 +94,11 @@ from .render import (
     wifi_scan_lines,
     wifi_state_line,
 )
+
+#: How many `qr.make` payloads the chat can reopen (`05` §5.10). A session that has
+#: produced more has scrolled past them, and the map is the only thing holding the
+#: text after the modal closes.
+QR_RETAINED = 32
 
 COMPOSER_MAX_ROWS = 6
 #: `05-bridge.md` §5.1: the candidate list never pushes the conversation away.
@@ -1100,6 +1107,12 @@ class BridgeApp(App):
         #: Set while a caller fetches the document for its own use, so the reply
         #: caches it without moving the reader off the screen they were on.
         self._config_quiet = False
+        #: `qr.make` payloads, keyed by `call_id`, so a chat line reopens its code
+        #: after the modal was closed (`05` §5.10). Bounded: the modal is a glance,
+        #: and a session that produced more codes than this has scrolled past them.
+        #: The oldest entry is dropped rather than the newest refused, because the
+        #: newest is the one the reader is looking at.
+        self._qr: dict[str, tuple[str, str]] = {}
         # A silent refresh after a mutation should not narrate its count.
         self._tasks_quiet = False
         self._tasks: list[dict[str, Any]] = []
@@ -1718,12 +1731,61 @@ class BridgeApp(App):
         self._chat().write(render_tool_call(frame.body), kind="tool")
 
     def _on_agent_tool_result(self, frame: Frame) -> None:
+        # `05` §5.10: a successful `qr.make` is written as a clickable line instead of
+        # the generic one, because the code itself is what the reader wants and the
+        # modal is where it lives. A refused call falls through to the error line, so
+        # the reason stays a sentence rather than becoming a link to nothing.
+        body = frame.body
+        call_id = str(body.get("call_id", ""))
+        if body.get("tool") == "qr.make" and body.get("ok"):
+            result = body.get("result")
+            if isinstance(result, dict) and isinstance(result.get("payload"), str):
+                kind = str(result.get("type", "text"))
+                payload = result["payload"]
+                self._remember_qr(call_id, kind, payload)
+                self._chat().write(qr_result_line(body, call_id), kind="tool")
+                # `05` §5.10: the code is the answer, so it opens itself. Not over
+                # another modal though — the reader may be mid-answer, and a code
+                # arriving under their fingers would take the keys with it. The line
+                # above still holds the payload, so the code is one click away.
+                if len(self.screen_stack) == 1:
+                    self.push_screen(QrModal(payload, kind))
+                return
         # A failed tool result is an error line for the same reason a failed command
         # is: it is the only place the reader learns why the agent stopped.
         self._chat().write(
-            render_tool_result(frame.body),
-            kind="tool" if frame.body.get("ok") else "error",
+            render_tool_result(body),
+            kind="tool" if body.get("ok") else "error",
         )
+
+    def _remember_qr(self, call_id: str, kind: str, payload: str) -> None:
+        """Keep one payload for the reopen, bounded to `QR_RETAINED` entries."""
+        # Re-inserted so a repeated id moves to the fresh end. A dict iterates in
+        # insertion order, so `next(iter(...))` below is the oldest entry and the map
+        # is a FIFO without a second structure to keep in step.
+        self._qr.pop(call_id, None)
+        self._qr[call_id] = (kind, payload)
+        while len(self._qr) > QR_RETAINED:
+            self._qr.pop(next(iter(self._qr)), None)
+
+    def action_show_qr(self, call_id: str) -> None:
+        """Reopen the code a chat line was written for (`05` §5.10).
+
+        The line stays in the scrollback and the payload is retained, so a reader can
+        close the modal, keep reading, and open the same code again. A miss is
+        reported rather than ignored: the line looks like a working link, and silence
+        would read as a broken terminal.
+        """
+        held = self._qr.get(call_id)
+        if held is None:
+            self._chat().write(
+                "the code for that result is no longer held: the last "
+                f"{QR_RETAINED} are kept",
+                kind="warn",
+            )
+            return
+        kind, payload = held
+        self.push_screen(QrModal(payload, kind))
 
     def _on_agent_ask(self, frame: Frame) -> None:
         # `05` §10.1: the one device frame that expects an answer, so it opens a modal

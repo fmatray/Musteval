@@ -689,6 +689,27 @@ editors have to say what each row will do before it is chosen. It takes an optio
 and key reference have to be visible before a row is chosen, and none of them is the
 row's answer, so none of them may ride a label.
 
+
+**`QrModal`** is the viewer for `qr.make` results. It uses `TabbedContent` with two tabs: `QR code` (default), showing the half-block rendering, and `Raw data`, showing the payload verbatim (`markup=False`). The modal is closed by `Esc`; clicking the retained link in the chat line re-opens it. If a rendered code is too wide for the pane, the modal shows the raw data with a note that it does not fit, rather than drawing an unscannable code.
+
+It opens **by itself** when a `qr.make` call succeeds: the code is the answer, and a reader who has to click a link to see the only thing they asked for has been made to do the modal's job. Two cases keep it closed, and both are a modal not stealing the screen. Another modal is already open, because the reader is mid-answer and a code arriving under their fingers would take the keys with it; the chat line is still written, so the code is one click away. And a `qr.make` result the bridge cannot hold — a missing or non-string `payload` — because there is then nothing to show.
+
+It is the one box whose width is not `auto`. `TabbedContent` reports no intrinsic
+width — its panes are layers rather than rows — so the box resolves to its minimum,
+one column, and the code is clipped to a sliver while the stylesheet reads correctly.
+The width is therefore set in `compose` from the drawing itself: the code's first line
+is its width, and the box is that plus six columns of border and padding, clamped to
+the terminal less the `17` §4 gutter. A test asserts the drawn widget is at least as
+wide as its own drawing, because the failure is invisible in every unit test that only
+opens the modal.
+
+Its code is also the one drawing in the bridge that pins its colours: dark modules on
+a light field, `black on white` for a dark module and `white on white` for the field,
+rather than the theme's slots (`17` §2's second exception). A QR symbol is defined
+that way, and an inverted drawing is a different symbol to many decoders — `segno`'s
+own terminal writer inverts it, painting a light module as a blank cell that then takes
+the terminal background. So `qr.encode` returns a Rich `Text` of two styles rather than
+a string, which is why it can carry the polarity a plain foreground cannot.
 `WifiScanForm`, `WifiCustomForm` and the wizard's steps they resemble are
 detailed in `§7.7` and `§7.1`.
 

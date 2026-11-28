@@ -1,7 +1,10 @@
 # `tools_spec.c`, `tools_gate.c` and `tools_declared.c` are pure: registry, schemas,
 # validation, the gate decisions, and a `/tools/*.json` file's compile, bind and find,
 # so `test_host` covers them (`AGENTS.md`, firmware host row).
-set(srcs "tools_spec.c" "tools_gate.c" "tools_declared.c" "tools_json.c")
+# `qr_payload.c` is pure (`tools/qr.md` syntaxes, host-tested) and `tools.c` calls it on
+# the board, so it is unconditional: listing it only under `linux` links the host suite
+# and fails the board build on an undefined `qr_payload_build`.
+set(srcs "tools_spec.c" "tools_gate.c" "tools_declared.c" "tools_json.c" "qr_payload.c")
 
 # `tools.c` touches GPIO, ADC, I2C, LittleFS, NVS and the network: board-only. A
 # stub here would be a test of the stub, not of the code that ships.

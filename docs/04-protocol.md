@@ -157,7 +157,7 @@ and retries (`05-bridge.md` §4.1).
 | `capabilities` | object | yes | `tools` (every tool the model can call right now), `mcp` (namespaced tool names), `dangerous_tools`, `streaming` (`false`). |
 
 ```json
-{"v":1,"type":"hello_ack","id":"d-1","ts":1730563201,"reply_to":"b-1","device":"xiao-s3-01","fw_version":"1.0.0","protocol":1,"boot_id":"9f2c1a7e","time_synced":true,"limits":{"rx_max":4096,"tx_max":16384},"capabilities":{"tools":["gpio.read","gpio.write","adc.read","i2c.scan","i2c.read","i2c.write","time.now","fs.list","fs.read","fs.write","fs.delete","http.get","skill.read","task.list","task.set","event.emit","todo","geo.locate","mqtt.list","mqtt.publish","memory.get","memory.set","memory.list","memory.delete","sys.diagnostics","net.ping","ask","weather_now","web_search"],"mcp":["mcp.home.home_status"],"dangerous_tools":false,"streaming":false}}
+{"v":1,"type":"hello_ack","id":"d-1","ts":1730563201,"reply_to":"b-1","device":"xiao-s3-01","fw_version":"1.0.0","protocol":1,"boot_id":"9f2c1a7e","time_synced":true,"limits":{"rx_max":4096,"tx_max":16384},"capabilities":{"tools":["gpio.read","gpio.write","adc.read","i2c.scan","i2c.read","i2c.write","time.now","fs.list","fs.read","fs.write","fs.delete","http.get","skill.read","task.list","task.set","event.emit","todo","geo.locate","mqtt.list","mqtt.publish","memory.get","memory.set","memory.list","memory.delete","sys.diagnostics","net.ping","qr.make","ask","weather_now","web_search"],"mcp":["mcp.home.home_status"],"dangerous_tools":false,"streaming":false}}
 ```
 
 A rejected `hello` produces no `hello_ack`; the device sends `event` with
@@ -1860,7 +1860,7 @@ a retry loop.
 
 ```json
 {"v":1,"type":"hello","id":"b-1","ts":1730563200,"client":"musteval-tui","client_version":"1.0.0","protocol":1}
-{"v":1,"type":"hello_ack","id":"d-1","ts":1730563201,"reply_to":"b-1","device":"xiao-s3-01","fw_version":"1.0.0","protocol":1,"boot_id":"9f2c1a7e","time_synced":true,"limits":{"rx_max":4096,"tx_max":16384},"capabilities":{"tools":["gpio.read","gpio.write","adc.read","i2c.scan","i2c.read","i2c.write","time.now","fs.list","fs.read","fs.write","fs.delete","http.get","skill.read","task.list","task.set","event.emit","todo","geo.locate","mqtt.list","mqtt.publish","memory.get","memory.set","memory.list","memory.delete","sys.diagnostics","net.ping","ask","weather_now","web_search"],"mcp":[],"dangerous_tools":false,"streaming":false}}
+{"v":1,"type":"hello_ack","id":"d-1","ts":1730563201,"reply_to":"b-1","device":"xiao-s3-01","fw_version":"1.0.0","protocol":1,"boot_id":"9f2c1a7e","time_synced":true,"limits":{"rx_max":4096,"tx_max":16384},"capabilities":{"tools":["gpio.read","gpio.write","adc.read","i2c.scan","i2c.read","i2c.write","time.now","fs.list","fs.read","fs.write","fs.delete","http.get","skill.read","task.list","task.set","event.emit","todo","geo.locate","mqtt.list","mqtt.publish","memory.get","memory.set","memory.list","memory.delete","sys.diagnostics","net.ping","qr.make","ask","weather_now","web_search"],"mcp":[],"dangerous_tools":false,"streaming":false}}
 {"v":1,"type":"ping","id":"b-2","ts":1730563215}
 {"v":1,"type":"pong","id":"d-2","ts":1730563215,"reply_to":"b-2"}
 {"v":1,"type":"prompt","id":"b-3","ts":1730563220,"text":"What time is it on the device?"}

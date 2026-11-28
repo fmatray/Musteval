@@ -1249,6 +1249,7 @@ The per-tool schemas are canonical in each domain file, not here:
 | Memory | `tools/memory.md` | `memory.get`, `memory.set`, `memory.list`, `memory.delete` |
 | System | `tools/sys.md` | `sys.diagnostics` |
 | Reachability | `tools/net.md` | `net.ping` |
+| QR | `tools/qr.md` | `qr.make` |
 
 A tool call whose arguments fail schema validation is rejected as `E_TOOL` without
 executing, and no partial effect is applied.

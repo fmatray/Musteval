@@ -8,6 +8,7 @@ from typing import Any
 
 from rich.highlighter import Highlighter
 from rich.markup import escape
+from rich.style import Style
 from rich.syntax import Syntax
 from rich.text import Text
 
@@ -421,6 +422,34 @@ def render_tool_result(frame_body: dict[str, Any]) -> str:
         return f"  ✓ {tool} ({duration}ms) → {clip(str(result), RESULT_CLIP)}"
     error = frame_body.get("error") or {}
     return f"  ✗ {tool} ({duration}ms) {error.get('code')}: {clip(str(error.get('message')), RESULT_CLIP)}"
+
+
+def qr_result_line(frame_body: dict[str, Any], call_id: str) -> Text:
+    """The `qr.make` result line, with a clickable `show QR` that reopens the code.
+
+    A `Text` rather than a string because the span carries `@click` meta, and the app
+    action it names takes the `call_id` this line was written for. A plain string
+    would be written through `ChatScreen.write`, which styles a whole line one way
+    and has nowhere to hang an action.
+
+    The payload is clipped like any other result. The point of the line is the link,
+    and a vCard printed in full is twelve lines of a conversation the reader did not
+    ask to scroll.
+    """
+    tool = frame_body.get("tool")
+    duration = frame_body.get("duration_ms", 0)
+    result = frame_body.get("result") or {}
+    kind = str(result.get("type", "text"))
+    line = Text()
+    line.append(f"  ✓ {tool} ({duration}ms) → ")
+    line.append(f"{kind}, {result.get('bytes', 0)} bytes ")
+    line.append(
+        "show QR",
+        # `17` §3: an affordance says it is one. Underlined and accent-coloured is how
+        # the terminal spells a link, and Textual's own Markdown links look the same.
+        style=Style(underline=True, color="cyan", meta={"@click": f"app.show_qr('{call_id}')"}),
+    )
+    return line
 
 
 def llm_verdict(llm: dict[str, Any]) -> bool | None:

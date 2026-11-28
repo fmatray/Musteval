@@ -17,13 +17,13 @@
 #include "test_util.h"
 #include "tools.h"
 
-/* The shipped tool array for the frozen 25-tool registry, measured from
+/* The shipped tool array for the frozen twenty-eight-tool registry, measured from
  * `tools_spec.c`: every entry's name, description and schema serialised compactly.
  * Pinned here so the capacity assertion below fails if a schema grows past the
  * budget the request body was sized for. */
 #define TOOL_ARRAY_BUDGET 5120
 
-/* --- helpers -------------------------------------------------------------- */
+// --- helpers --------------------------------------------------------------
 
 /* Apply one op described by `json`, returning its result code. The text is parsed
  * with the same codec the wire uses, so a test writes the call the model would. */
@@ -869,7 +869,7 @@ TEST_CASE("the net.ping tool is registered and valid", "[m4]")
     json_free(empty);
 }
 
-TEST_CASE("the builtin registry contains exactly twenty-seven tools", "[m4]")
+TEST_CASE("the builtin registry contains exactly twenty-eight tools", "[m4]")
 {
     size_t count = 0;
     const tools_builtin_t *list = tools_builtins(&count);
@@ -877,7 +877,7 @@ TEST_CASE("the builtin registry contains exactly twenty-seven tools", "[m4]")
     /* The literal is the count `00-overview.md` §7 freezes. It is here rather than
      * derived from the constant so that adding a tool without moving the doc fails
      * this test instead of silently passing. */
-    TEST_ASSERT_EQUAL(27, count);
+    TEST_ASSERT_EQUAL(28, count);
     TEST_ASSERT_EQUAL_STRING("ask", list[count - 1].name);
 }
 

@@ -1059,6 +1059,32 @@ static esp_err_t call_mqtt_publish(const json_node_t *args, json_doc_t **out,
     return ESP_OK;
 }
 
+/* --- QR payloads ---------------------------------------------------------- */
+
+/* `tools/qr.md`: the eight syntaxes live in `qr_payload.c`, which is pure and
+ * host-tested; this arm only turns its string into the result object. The buffer is
+ * static for the same reason as `s_read_buf`: a tool runs on the agent task's
+ * 4096-byte stack. */
+static esp_err_t call_qr_make(const json_node_t *args, json_doc_t **out,
+                              char *why, size_t why_cap)
+{
+    static char payload[QR_PAYLOAD_MAX + 1];
+    size_t len = 0;
+    esp_err_t err = qr_payload_build(args, payload, sizeof payload, &len, why, why_cap);
+    if (err != ESP_OK) return err;
+
+    /* The builder already refused an absent or non-string `type`, so reading it here
+     * is for the result's echo back to the bridge, not a second validation. */
+    const char *type = json_string(json_get(args, "type"));
+    *out = json_new_object();
+    if (*out == NULL) return ESP_ERR_NO_MEM;
+    json_node_t *root = json_root(*out);
+    json_add_string(root, "type", type);
+    json_add_string(root, "payload", payload);
+    add_int(root, "bytes", (int64_t)len);
+    return ESP_OK;
+}
+
 esp_err_t tools_call(const tools_context_t *ctx, const char *name,
                      const json_node_t *args, json_doc_t **out,
                      const char **wire_code, char *why, size_t why_cap)
@@ -1082,6 +1108,8 @@ esp_err_t tools_call(const tools_context_t *ctx, const char *name,
         err = call_time_now(out, why, why_cap);
     } else if (strcmp(name, "net.ping") == 0) {
         err = call_net_ping(args, out, why, why_cap);
+    } else if (strcmp(name, "qr.make") == 0) {
+        err = call_qr_make(args, out, why, why_cap);
     } else if (strncmp(name, "fs.", 3) == 0) {
         err = call_fs(name, args, out, why, why_cap);
     } else if (strcmp(name, "http.get") == 0) {

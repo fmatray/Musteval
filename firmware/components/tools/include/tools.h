@@ -24,7 +24,7 @@
 
 /* `03-config.md` §tools: the built-in names are frozen (`00-overview.md` §7) and a
  * declarative file cannot redefine one. */
-#define TOOLS_MAX_BUILTINS 27
+#define TOOLS_MAX_BUILTINS 28
 /* `03-config.md` §tools: `/tools/` `.json` is capped at 16 entries. */
 #define TOOLS_MAX_DECLARED 16
 /* `02-firmware.md` §7.1: `tools_json` carries built-ins, declarative and MCP
@@ -41,6 +41,11 @@
  * character boundary and reported with `truncated: true` and its real `bytes`
  * (`tools/web.md`). A response too large for `net_get` is `E_TOOL`. */
 #define TOOLS_HTTP_BODY_MAX 2048
+
+/* `docs/tools/qr.md` §Errors: the largest payload a version-40 QR code with error
+ * correction `L` holds in byte mode. The builder refuses rather than handing back a
+ * string no code can carry. */
+#define QR_PAYLOAD_MAX 2953
 
 /* `fs.list`'s entry cap: the same workspace file count `03-config.md` §Storage limits
  * bounds, so a listing can never be refused for a directory the quota allows. */
@@ -108,6 +113,11 @@ bool tools_host_allowed(const tools_policy_t *policy, const char *host);
  * NULL when there is no host. One definition, because the built-in gate and a
  * declarative tool's compiled URL must agree about what "host" means. Pure. */
 const char *tools_url_host(const char *url, char *buf, size_t cap);
+
+/* `docs/tools/qr.md`: builds the payload string for the eight QR types. Pure and
+ * host-tested; returns ESP_ERR_INVALID_ARG on refusals. */
+esp_err_t qr_payload_build(const json_node_t *args, char *out, size_t cap,
+                           size_t *out_len, char *why, size_t why_cap);
 
 /* The verdict for one call. ESP_OK, or ESP_ERR_NOT_ALLOWED with the refusal text —
  * the exact wording `tools/gpio.md` and `tools/web.md` quote. `host` may be NULL;

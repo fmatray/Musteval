@@ -35,6 +35,7 @@ with workspace confinement detailed in §6.1.
 | `mqtt.md` | `mqtt.list`, `mqtt.publish` | MQTT broker communication |
 | `sys.md` | `sys.diagnostics` | Device health snapshot |
 | `net.md` | `net.ping` | Reachability probing |
+| `qr.md` | `qr.make` | QR payloads |
 
 ## Governing documents
 

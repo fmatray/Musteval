@@ -74,6 +74,7 @@ the standard library and nothing else from the tree — not Textual, not Rich �
 parse, the cycle guard and the wrap are host-tested without a terminal. The `ui`
 layer calls `rewrite()` on the answer's Markdown before Rich parses it, which is why
 nothing here needs to know what a `RichLog` is.
+`bridge/qr.py` sits at **L2** beside them: renders a payload as a terminal QR code (`05-bridge.md` §5.10). It imports the standard library, `segno` and `rich`, so the encoding is host-tested without a terminal. The `ui` layer calls `encode()` to obtain the half-block drawing as a Rich `Text` — one style per module polarity, because the symbol is dark on light whatever the terminal theme is — before rendering the modal.
 
 `bridge/tools/` is **off-tree and not a layer.** It holds maintainer scripts
 (`build_userfs.py`, `05-bridge.md` §11) that run on a developer machine, and it may
@@ -81,6 +82,7 @@ import anything or nothing. It ships with neither the app nor the library, so it
 outside the dependency law rather than exempt from it.
 
 ```
+     qr.py          payload to terminal QR code (leaf at L2)
 L4   __main__.py    CLI flags, wiring, entry point
       |
 L3   ui/            Textual App, screens, widgets

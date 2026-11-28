@@ -237,13 +237,13 @@ live in one place each.
 | `tools/README.md` and the domain files under `docs/tools/` | arguments, result shape, model-facing JSON Schema, per-tool errors |
 | `04-protocol.md` §4 | host commands, which are not tools |
 
-Built-in, always present (twenty-seven):
+Built-in, always present (twenty-eight):
 
-`gpio.read` `gpio.write` `adc.read` `i2c.scan` `i2c.read` `i2c.write` `time.now`
-`fs.list` `fs.read` `fs.write` `fs.delete` `http.get` `skill.read` `task.list`
-`task.set` `event.emit` `todo` `geo.locate` `mqtt.list` `mqtt.publish`
-`memory.get` `memory.set` `memory.list` `memory.delete` `sys.diagnostics` `net.ping`
-`ask`
+`gpio.read` `gpio.write` `adc.read` `i2c.scan` `i2c.read` `i2c.write`
+`time.now` `fs.list` `fs.read` `fs.write` `fs.delete` `http.get` `skill.read`
+`task.list` `task.set` `event.emit` `todo` `geo.locate` `mqtt.list`
+`mqtt.publish` `memory.get` `memory.set` `memory.list` `memory.delete`
+`sys.diagnostics` `net.ping` `qr.make` `ask`
 
 These are always *compiled in*; being present is not the same as being offered. A name
 in `tools.disabled` (`03-config.md` §Full schema) leaves the model's request, the

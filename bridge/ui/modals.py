@@ -27,6 +27,7 @@ from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 
 from .. import providers
+from .. import qr
 from ..commands import CommandError, todo_edit_tree, todo_init
 from ..protocol import Frame
 from . import onboard
@@ -1093,6 +1094,94 @@ class Working(PromptBox[None]):
             )
             yield Static("this cannot be cancelled; the device is answering",
                          classes="prompt-hint")
+
+
+class QrModal(ModalScreen[None]):
+    """`05` §5.10: a `qr.make` payload as a scannable code, with its text beside it.
+
+    Two tabs because the two answers are genuinely different: a reader wants either
+    the thing to point a phone at or the string itself to paste somewhere. The code is
+    the default, because a reader who clicked a line that said `show QR` asked for the
+    code.
+
+    A modal rather than a screen for the `help` reason (`05` §5.6): the composer keeps
+    its half-typed prompt, and this is a glance. Closing it loses nothing — the chat
+    line stays and reopens it.
+    """
+
+    CSS = _CSS + """
+.qr-box { width: auto; max-width: 100%; }
+/* `TabbedContent` reports no intrinsic width — its panes are layers, not rows — so
+   `width: auto` on the box resolves to its minimum and the drawing is clipped to one
+   column. The code's own width is therefore set on the box from `compose`, and this
+   rule only stops a proportional font from shearing the half-block geometry: two
+   blocks in one cell are half a module only if the cell is one character wide. */
+.qr-code { width: auto; }
+"""
+    BINDINGS = [Binding("escape", "cancel", "Close", show=False)]
+
+    def __init__(self, payload: str, kind: str) -> None:
+        super().__init__()
+        self.payload = payload
+        self.kind = kind
+        #: Encoded once here rather than per access: `compose` needs the width and the
+        #: drawing both, and a second encode cannot disagree with the first for free.
+        #: A `Text`, not a string, because the two module colours are two styles on
+        #: one line (`qr.py`).
+        self._code: Text | None = qr.encode(payload)
+
+    def compose(self) -> ComposeResult:
+        # `17` §4: the box hugs its content, and the code is what decides the width.
+        # `TabbedContent` has no intrinsic width — its panes are layers, not rows — so
+        # `width: auto` in CSS resolves to one column and clips the code to a sliver.
+        # The width is set here instead: the border is one column a side and the
+        # padding two, so the box is the drawing plus six.
+        with Vertical(classes="info-box qr-box") as box:
+            box.styles.width = self._box_width()
+            yield Static(f"QR — {self.kind}", classes="prompt-title", markup=False)
+            with TabbedContent(id="qr-tabs"):
+                with TabPane("QR code", id="qr-tab-code"):
+                    yield Static(self._drawn(), id="qr-code", classes="qr-code",
+                                 markup=False)
+                with TabPane("Raw data", id="qr-tab-raw"):
+                    # `04` §4.30 allows a payload carrying anything, and `17` §4 says a
+                    # terminal shows it as text: never parsed as markup, and wrapped so
+                    # a long URL is readable rather than run off the edge.
+                    yield Static(self.payload, id="qr-raw", markup=False)
+
+    def _box_width(self) -> int:
+        """The drawing's width plus the box's border and padding, never wider."""
+        # The gutter `17` §4 keeps from the terminal edge is two columns a side.
+        room = self.app.size.width - 4
+        return min((self._code_width() or 54) + 6, room)
+
+    def _code_width(self) -> int | None:
+        """The drawing's own first-line width, or `None` when there is no drawing."""
+        return None if self._code is None else self._code.plain.index("\n")
+
+    def _drawn(self) -> "str | Text":
+        """The code, or an explanation instead of one that could not be scanned."""
+        if self._code is None:
+            # A payload this long is refused by the device (`tools/qr.md` §Errors). The
+            # bridge shares the ceiling so a payload from a device that did not enforce
+            # it cannot reach the encoder, and every failure has the same answer.
+            return (
+                "this payload is too large to draw as a scannable code.\n\n"
+                "the Raw data tab holds the text."
+            )
+        # The drawing's own first line is its width, so the guard costs nothing: no
+        # second encode, and it cannot disagree with what is about to be drawn.
+        width = self._code_width()
+        if width > self.app.size.width - 6:
+            return (
+                f"this code needs {width} columns and the terminal has "
+                f"{self.app.size.width}. A narrower pane wraps it, and a wrapped code "
+                "does not scan.\n\nthe Raw data tab holds the text."
+            )
+        return self._code
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class InfoModal(ModalScreen[None]):
