@@ -124,3 +124,18 @@ store_move_verdict_t store_move_verdict(bool source_exists, bool target_exists,
     if (store_path_is_under(from, to)) return STORE_MOVE_INTO_ITSELF;
     return STORE_MOVE_OK;
 }
+
+/* --- `nvs_keys` first boot (`02-firmware.md` §2 `store`) --------------------- */
+
+store_nvs_key_action_t store_nvs_key_verdict(store_nvs_read_t read, bool nvs_blank)
+{
+    /* A readable key page is the steady state: the data partition is irrelevant. */
+    if (read == STORE_NVS_READ_OK) return STORE_NVS_KEY_READY;
+    /* A key page that exists but does not read back is never regenerated: new keys
+     * over the existing ciphertext would make `secrets` unreadable for good. */
+    if (read == STORE_NVS_READ_ERROR) return STORE_NVS_KEY_CORRUPT;
+    /* Keys are new, so the data partition must be blank too: the encrypted wrapper
+     * reads plaintext pages as ciphertext, and every namespace would come back
+     * empty. Refuse rather than lose `secrets` without saying so. */
+    return nvs_blank ? STORE_NVS_KEY_GENERATE : STORE_NVS_KEY_MIGRATION;
+}

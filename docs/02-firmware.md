@@ -81,6 +81,15 @@ functions return `esp_err_t`.
   covered without an edit here. Pure and host-tested (`cfg_doc.c`), because the rule it
   protects — a document never names a secret that is not set — is `03-config.md` rule 9
   and is worth proving without a board.
+- `cfg_link_token_verdict(token)`: the `hello` token check (`04-protocol.md` §3.1,
+  `06-security.md` §9, OQ-4). Returns `CFG_TOKEN_OK` or `CFG_TOKEN_REJECT`; the NVS
+  read of `link_token` is `cfg.c`'s, and the decision is `cfg_doc.c`'s, for the same
+  reason as the ref walk. A key that is absent (or empty) requires `token` to be
+  absent: a device with no token provisioned refuses a `hello` that carries one,
+  because §3.1 says the field MUST be omitted then. A provisioned token requires an
+  exact non-empty match.
+- `cfg_link_token_is_set()`: true when `link_token` is provisioned. `app` uses it to
+  tell an operator why a handshake was refused without reading the value.
 
 ### `store` — Storage
 Two LittleFS partitions, two VFS mounts (`docs/01-hardware.md` §4). The agent's
@@ -93,6 +102,32 @@ path. Pure prefix substitution, no filesystem access:
 |---|---|
 | `/workspace/...` | `/workspace/...` (`wsfs` mount, unchanged) |
 | anything else | `/fs/...` (`userfs` mount) |
+
+- `store_init()`: bring up the NVS partition holding the `runtime`, `secrets` and
+  `memory` namespaces. It is the one place NVS is initialised, and it always brings
+  it up encrypted, so `06-security.md` S18 holds by construction rather than by a
+  build option somebody could turn off.
+  - Keys live in the `nvs_keys` partition (`01-hardware.md` §4). On first boot the
+    partition is blank, `nvs_flash_read_security_cfg` answers
+    `ESP_ERR_NVS_KEYS_NOT_INITIALIZED`, and `store_nvs_key_verdict` says
+    `STORE_NVS_KEY_GENERATE`: `nvs_flash_generate_keys` writes a key page once, and
+    it is read from then on. A key page that is present but fails its CRC is
+    `STORE_NVS_KEY_CORRUPT` and halts boot rather than regenerating: a new key over
+    an existing ciphertext is a device whose `secrets` are unreadable and silent
+    about it.
+  - A fresh key page is generated **before** the encrypted namespace is opened, so
+    the partition it protects must be blank too. `store_nvs_erased` reads the `nvs`
+    partition raw and reports whether every byte is `0xFF`; a device that is
+    generating keys over a partition that still holds plaintext is refused with
+    `STORE_NVS_KEY_MIGRATION`, because the encrypted wrapper would read those
+    plaintext pages as ciphertext and every namespace would come back empty. The
+    recovery is one `nvs_flash_erase()` at provisioning, which the operator already
+    expects to lose `secrets` to.
+  - The three namespace handles are opened once here for the M0 existence
+    requirement, then closed.
+  - `CONFIG_NVS_ENCRYPTION` is deliberately **not** set: it requires a registered
+    key-protection scheme, and the explicit `nvs_flash_secure_init()` path needs
+    none (`01-hardware.md` §4).
 
 - `store_mount()`: register `userfs` at `/fs` and `wsfs` at `/workspace`.
   `userfs` mount failure is `E_STORAGE` and halts boot; `wsfs` mount failure

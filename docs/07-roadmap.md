@@ -161,9 +161,12 @@ unproven here: the board this was built on joins no network and resolves no key.
 ### M5: Scheduler, MCP & Hardening
 Goal: Full automation, remote capabilities, and final security audit.
 - **Scope**: Trigger engine, `tasks.json` execution, MCP servers, redaction audit, NVS encryption (`nvs_keys` partition).
-  `sched` and `mcp` are implemented and build for the board; the acceptance tests
-  below are the on-target runs that close the milestone. NVS encryption (`S18`) is
-  not implemented and is the one scope item still open.
+  `sched`, `mcp` and NVS encryption are implemented and build for the board; the
+  acceptance tests below are the on-target runs that close the milestone. NVS
+  encryption is `store_init` calling `nvs_flash_secure_init()` with XTS keys in
+  `nvs_keys` (`02-firmware.md` §2 `store`, `01-hardware.md` §4); `CONFIG_NVS_ENCRYPTION`
+  is deliberately unset because it needs a key-protection scheme the declined
+  flash-encryption and eFuse features cannot supply.
 - **Deliverables**: `sched`, `mcp` modules, plus `bridge/tools/build_userfs.py` (shipped).
   `mcp` is `components/mcp/`, split the same way as `geo`: `mcp_parse.c`
   (host-tested) and `mcp.c` (board; excluded from the `linux` target so the host

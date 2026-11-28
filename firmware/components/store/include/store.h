@@ -364,6 +364,27 @@ store_move_verdict_t store_move_verdict(bool source_exists, bool target_exists,
 /* Directories first, then name, both ascending (§4.17). Pure. */
 int  store_entry_cmp(const store_entry_t *a, const store_entry_t *b);
 
+/* --- `nvs_keys` first boot (`02-firmware.md` §2 `store`) ---------------------
+ * `store_init` always opens NVS encrypted, so the key page is the thing that
+ * decides whether a boot can proceed. Pure, so the host suite can fail every arm
+ * without a flash device: the board maps `nvs_flash_read_security_cfg`'s result
+ * onto this enum, and this file never names an IDF NVS error. */
+typedef enum {
+    STORE_NVS_KEY_READY = 0,   /* a key page with a valid CRC was read */
+    STORE_NVS_KEY_GENERATE,    /* no key page yet, and the data partition is blank */
+    STORE_NVS_KEY_CORRUPT,     /* a key page exists but is unusable; never regenerate */
+    STORE_NVS_KEY_MIGRATION,   /* no key page, but plaintext data already on the partition */
+} store_nvs_key_action_t;
+
+typedef enum {
+    STORE_NVS_READ_OK = 0, /* a key page read back with a valid CRC */
+    STORE_NVS_READ_BLANK,  /* the partition is erased: no keys written yet */
+    STORE_NVS_READ_ERROR,  /* present but unreadable, or a CRC failure */
+} store_nvs_read_t;
+
+/* `read` is the key-page read result, `nvs_blank` is `store_nvs_erased()`. Pure. */
+store_nvs_key_action_t store_nvs_key_verdict(store_nvs_read_t read, bool nvs_blank);
+
 /* True when `name` is one entry name: non-empty, no `/`, not `.`/`..`. Pure. */
 bool store_entry_name_ok(const char *name);
 

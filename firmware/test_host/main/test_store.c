@@ -297,3 +297,29 @@ TEST_CASE("a directory resolves to one VFS path, not two mappings", "[store]")
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
                       store_resolve_dir_path("skills", out, sizeof out));
 }
+
+/* `02-firmware.md` §2 `store`: the key page is what decides whether a boot can
+ * proceed, and every arm is decided before a flash device exists. */
+TEST_CASE("nvs key verdict names every first-boot state", "[store]")
+{
+    /* A readable key page is the steady state; the data partition is irrelevant. */
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_READY, store_nvs_key_verdict(STORE_NVS_READ_OK, true));
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_READY, store_nvs_key_verdict(STORE_NVS_READ_OK, false));
+
+    /* No key page and no data: generate. This is the first boot of a fresh board. */
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_GENERATE,
+                      store_nvs_key_verdict(STORE_NVS_READ_BLANK, true));
+
+    /* No key page but plaintext already on the partition: the encrypted wrapper
+     * would read those pages as ciphertext and every namespace would come back
+     * empty. Refuse instead of losing `secrets` silently. */
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_MIGRATION,
+                      store_nvs_key_verdict(STORE_NVS_READ_BLANK, false));
+
+    /* A key page that exists but does not read back is never regenerated: new keys
+     * over the existing ciphertext would make `secrets` unreadable for good. */
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_CORRUPT,
+                      store_nvs_key_verdict(STORE_NVS_READ_ERROR, true));
+    TEST_ASSERT_EQUAL(STORE_NVS_KEY_CORRUPT,
+                      store_nvs_key_verdict(STORE_NVS_READ_ERROR, false));
+}

@@ -348,19 +348,103 @@ static const char *const k_namespaces[] = {
     "memory",   /* `03-config.md` §`tools.memory_max_bytes`: model memory */
 };
 
+/* `01-hardware.md` §4: the key page lives in its own partition, and `06-security.md`
+ * §10 OQ-1 accepts that it is cleartext because flash encryption is declined.
+ * `CONFIG_NVS_ENCRYPTION` is NOT set: it would demand a registered key-protection
+ * scheme (flash-encryption keys or a burnt eFuse HMAC key) and fail the init. */
+#define STORE_NVS_KEY_PART "nvs_keys"
+
+/* `nvs_flash_erase()` needs the partition brought up through the plain path first,
+ * and the plain path refuses a partition flagged `encrypted`. `nvs_keys` carries no
+ * such flag (`gen_esp32part.py` sets it only from the `encrypted` keyword), so this
+ * is only a guard against a future table change that would make the recovery
+ * impossible halfway through a boot. */
+static bool store_nvs_key_partition_ok(const esp_partition_t *part)
+{
+    return part != NULL && !part->encrypted;
+}
+
+/* `true` when every byte of the `nvs` data partition is `0xFF`. Read raw: the
+ * encrypted wrapper would decrypt the probe itself. The chunk is small on purpose:
+ * the main task's stack is 3584 bytes (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) and this
+ * runs on it. */
+static bool store_nvs_erased(void)
+{
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+    if (part == NULL) {
+        return false;
+    }
+    uint8_t buf[256];
+    for (size_t off = 0; off < part->size; off += sizeof(buf)) {
+        if (esp_partition_read_raw(part, off, buf, sizeof(buf)) != ESP_OK) {
+            return false;
+        }
+        for (size_t i = 0; i < sizeof(buf); i++) {
+            if (buf[i] != 0xFF) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* `STORE_NVS_READ_BLANK` is exactly the one error that means "no keys yet"; every
+ * other failure is a key page this build cannot use. */
+static store_nvs_read_t store_nvs_read_state(esp_err_t err)
+{
+    if (err == ESP_OK) return STORE_NVS_READ_OK;
+    if (err == ESP_ERR_NVS_KEYS_NOT_INITIALIZED) return STORE_NVS_READ_BLANK;
+    return STORE_NVS_READ_ERROR;
+}
+
 esp_err_t store_init(void)
 {
-    /* Both of these mean the partition holds data this build cannot read (a first
-     * boot after a repartition, or a layout change). Erasing and retrying once is
-     * the documented recovery; failing instead leaves a device that cannot boot at
-     * all, and the only state lost is counters that have no meaning yet. */
-    esp_err_t err = nvs_flash_init();
+    const esp_partition_t *key_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, STORE_NVS_KEY_PART);
+    if (!store_nvs_key_partition_ok(key_part)) {
+        ESP_LOGE(TAG, "store: %s partition missing or encrypted-flagged",
+                 STORE_NVS_KEY_PART);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    static nvs_sec_cfg_t cfg;
+    esp_err_t err = nvs_flash_read_security_cfg(key_part, &cfg);
+    switch (store_nvs_key_verdict(store_nvs_read_state(err), store_nvs_erased())) {
+    case STORE_NVS_KEY_READY:
+        break;
+    case STORE_NVS_KEY_GENERATE:
+        err = nvs_flash_generate_keys(key_part, &cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "store: key generation failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        ESP_LOGI(TAG, "store: NVS key page generated");
+        break;
+    case STORE_NVS_KEY_MIGRATION:
+        ESP_LOGE(TAG, "store: %s has no key page but the nvs partition is not "
+                 "blank; plaintext and ciphertext cannot share it. Erase nvs "
+                 "(provisioning) and reboot", STORE_NVS_KEY_PART);
+        return ESP_ERR_INVALID_STATE;
+    case STORE_NVS_KEY_CORRUPT:
+        /* `err` is never OK here: CORRUPT means the read itself failed. */
+        ESP_LOGE(TAG, "store: %s key page is unusable: %s", STORE_NVS_KEY_PART,
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    err = nvs_flash_secure_init(&cfg);
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        err = nvs_flash_erase();
+        /* Both mean the ciphertext under these keys is unreadable, which is only
+         * reachable if the key page was regenerated. Erasing loses counters, not
+         * secrets, because secrets were already unreadable. */
+        ESP_LOGW(TAG, "store: NVS unusable under its keys, erasing once: %s",
+                 esp_err_to_name(err));
+        err = nvs_flash_erase_partition("nvs");
         if (err != ESP_OK) {
             return err;
         }
-        err = nvs_flash_init();
+        err = nvs_flash_secure_init(&cfg);
     }
     if (err != ESP_OK) {
         return err;

@@ -124,6 +124,15 @@ partition table and NVS key pages.
 
 NVS encryption is enabled in v1 and requires this partition (D-OQ1); flash encryption and secure boot are NOT enabled.
 
+The encryption is applied by `store_init` through `nvs_flash_secure_init()`, not
+through `CONFIG_NVS_ENCRYPTION`. That option needs a registered key-protection
+scheme, and both schemes this chip could offer are unavailable without the features
+`06-security.md` §10 OQ-1 declines: flash-encryption protection needs
+`SECURE_FLASH_ENC_ENABLED`, and HMAC derivation needs a burnt eFuse key. Setting it
+without a scheme therefore fails `nvs_flash_init()` and bricks the boot. The keys
+sit in `nvs_keys` in cleartext and are read on every boot, which is exactly the
+residual risk OQ-1 states.
+
 `firmware/partitions.csv` holds exactly this table, byte for byte; `#` is the only
 comment form `gen_esp32part.py` accepts, so the fence is valid CSV on its own.
 
