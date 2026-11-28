@@ -8,6 +8,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
 
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
@@ -17,6 +18,11 @@ static const char *TAG = "link";
 /* The driver owns one endpoint and one reader: this task. Statics are the honest
  * shape, because a second reader would desynchronise the framing (§1.1). */
 static link_reader_t s_reader;
+
+/* `04` §3.1: after a refused handshake the port is closed. Inbound bytes stop being
+ * framed here; the task keeps running so a reflash and a later `hello` need no
+ * recovery path, and nothing is torn down that other tasks write through. */
+static volatile bool s_closed;
 
 static esp_err_t cdc_write(const char *buf, size_t len)
 {
@@ -28,6 +34,13 @@ static esp_err_t cdc_write(const char *buf, size_t len)
 
 static void read_line(const char *line, size_t len, link_line_status_t status)
 {
+    /* `04` §3.1: a refused handshake "closes the port". Dropping inbound bytes is
+     * what that means from here — `ping` is answered below, in this task, so a
+     * check in the sink would still answer the keepalive and leave the port
+     * observably alive. Logs keep flowing: they are already queued through the
+     * console writer and are not the peer's input. */
+    if (s_closed) return;
+
     if (status != LINK_LINE_OK) {
         /* §1.2: the answer depends on whether an `id` is still recoverable, which
          * `link_refuse_line` decides. Length is the bytes actually seen. */
@@ -69,6 +82,8 @@ static void read_line(const char *line, size_t len, link_line_status_t status)
     json_free(frame);
 }
 
+static link_status_source_t s_status_source;
+static int64_t s_last_push_us;
 static void link_task(void *arg)
 {
     (void)arg;
@@ -79,7 +94,24 @@ static void link_task(void *arg)
          * bytes arrive, which is the power rule `08-code-architecture.md` §5.2
          * requires. A timeout is simply "no frame yet". */
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(100));
-        if (n <= 0) continue;
+        if (n <= 0) {
+            /* `04-protocol.md` §3.9: idle is the only time to push, and the 100 ms
+             * timeout is how this task notices it. Emitting from here rather than a
+             * timer callback keeps the CDC write off the timer task (§5.2: no
+             * blocking work outside a task). A pending or closed port is still
+             * idle: the timestamp advances either way so the attempt is not retried
+             * every timeout. */
+            int64_t now = esp_timer_get_time();
+            if (s_status_source != NULL && now - s_last_push_us >= LINK_STATUS_PERIOD_US) {
+                if (!s_closed) {
+                    char id[LINK_ID_MAX + 1];
+                    link_next_id(id, sizeof id);
+                    (void)s_status_source(id);
+                }
+                s_last_push_us = now;
+            }
+            continue;
+        }
 
         for (int i = 0; i < n; i++) {
             size_t line_len = 0;
@@ -135,4 +167,21 @@ esp_err_t link_start(void)
 
     started = true;
     return ESP_OK;
+}
+
+
+void link_set_status_source(link_status_source_t fn)
+{
+    s_status_source = fn;
+}
+
+/* `04` §3.9's post-handshake push is emitted by `app`, which cannot reach the
+ * idle deadline. Without this stamp the next 100 ms timeout would push again. */
+void link_status_mark_pushed(void)
+{
+    s_last_push_us = esp_timer_get_time();
+}
+void link_close(void)
+{
+    s_closed = true;
 }

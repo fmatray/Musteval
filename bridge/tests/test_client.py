@@ -132,7 +132,21 @@ async def test_hello_includes_a_token_only_when_configured():
     session = Session(FakeTransport(on_write=handler), **FAST)
     await session.connect()
     assert "token" not in __import__("json").loads(written[0])
+
     await session.close()
+
+async def test_hello_token_bounds_enforced():
+    # length 1 is ok
+    Session(FakeTransport(), token="a", **FAST)
+    # length 64 is ok
+    Session(FakeTransport(), token="a" * 64, **FAST)
+    # length 0 (empty string) is refused
+    with pytest.raises(ValueError, match="link_token must be 1..64 characters"):
+        Session(FakeTransport(), token="", **FAST)
+    # length 65 is refused
+    with pytest.raises(ValueError, match="link_token must be 1..64 characters"):
+        Session(FakeTransport(), token="a" * 65, **FAST)
+
 
 
 async def test_request_correlates_the_reply_by_reply_to():

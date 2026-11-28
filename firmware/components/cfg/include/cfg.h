@@ -97,6 +97,23 @@ esp_err_t cfg_validate_refs(json_doc_t *doc, char *why, size_t why_cap);
  * failure (`04-protocol.md` §4.31). ESP_ERR_INVALID_ARG for a key outside `04` §4.10's
  * grammar, the same test `cfg_store_secret` applies. */
 esp_err_t cfg_clear_secret(const char *key, bool *deleted);
+typedef enum {
+    CFG_TOKEN_OK = 0,
+    CFG_TOKEN_REJECT
+} cfg_token_verdict_t;
+
+/* `04-protocol.md` §3.1: the `hello` token check. Reads `link_token` from NVS
+ * and compares it against `sent`. Returns `CFG_TOKEN_OK` when the handshake
+ * may proceed. This is board-only. */
+cfg_token_verdict_t cfg_link_token_verdict(const char *sent);
+
+/* `02-firmware.md` §`cfg`. True when `link_token` is provisioned. */
+bool cfg_link_token_is_set(void);
+
+/* `04-protocol.md` §3.1: the token match rule. Pure. */
+bool cfg_link_token_matches(const char *provisioned, const char *sent);
+/* `04-protocol.md` §3.1: the `link_token` bound. Pure. */
+bool cfg_link_token_bounded(const char *token);
 
 /* Resolve `nvs:<key>` to plaintext (`02-firmware.md` §`cfg`). Returns
  * ESP_ERR_INVALID_ARG for a ref that is not `nvs:` plus 1..15 `[A-Za-z0-9_]`, and

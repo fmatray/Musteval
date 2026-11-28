@@ -10,4 +10,5 @@ if(NOT IDF_TARGET STREQUAL "linux")
 endif()
 
 idf_component_register(SRCS ${link_srcs} INCLUDE_DIRS "include"
-                       REQUIRES ${link_reqs})
+                       REQUIRES ${link_reqs}
+                       PRIV_REQUIRES esp_timer)

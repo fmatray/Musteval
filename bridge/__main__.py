@@ -65,12 +65,16 @@ async def _run(args: argparse.Namespace) -> int:
         log_sink = log_handle.write
 
     transport = SerialTransport(port, args.baud, log_sink=log_sink)
-    session = Session(
-        transport,
-        token=args.token,
-        ack_timeout=args.connect_timeout,
-        backoff=(1, 2, 4, 8, 15),
-    )
+    try:
+        session = Session(
+            transport,
+            token=args.token,
+            ack_timeout=args.connect_timeout,
+            backoff=(1, 2, 4, 8, 15),
+        )
+    except ValueError as exc:
+        print(f"{exc}", file=sys.stderr)
+        return 2
     try:
         if args.send:
             return await _headless(session, args)

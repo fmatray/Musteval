@@ -24,6 +24,9 @@
  * then ignores the bridge. */
 #define LINK_TASK_STACK 12288
 
+/* `04-protocol.md` §3.9: the unsolicited `status` cadence while the link is idle. */
+#define LINK_STATUS_PERIOD_US (30 * 1000 * 1000)
+
 /* The id bound of `04-protocol.md` §2: 1-32 chars from `[A-Za-z0-9._-]`. Exported
  * because a caller that answers asynchronously must own a copy of the id it owes a
  * reply to, and it may not assume a smaller size. */
@@ -136,6 +139,17 @@ bool link_log_parse(const char *line, size_t len, link_log_line_t *out);
  * is what happens between boot and the link task starting. */
 typedef esp_err_t (*link_writer_t)(const char *buf, size_t len);
 void link_set_writer(link_writer_t writer);
+
+/* `04-protocol.md` §3.9: the unsolicited `status` body, built by `app` and pushed
+ * by `link_task` on `LINK_STATUS_PERIOD_US`. `id` is the fresh frame id; the
+ * callback answers `ESP_ERR_INVALID_STATE` while the handshake is pending or the
+ * port is closed, which is exactly when the push must not be sent. */
+typedef esp_err_t (*link_status_source_t)(const char *id);
+void link_set_status_source(link_status_source_t fn);
+
+/* `04` §3.9: stamp the idle deadline once `app` has emitted the post-handshake
+ * push, so the next timeout does not repeat it 100 ms later. */
+void link_status_mark_pushed(void);
 
 /* Writes one frame plus CRLF, in place. The caller's buffer must have room for the
  * two terminator bytes; `cap` is its size and `len` the frame's. A frame that would
@@ -303,6 +317,12 @@ esp_err_t link_refuse_line(const char *line, size_t len, const char *name,
 /* Answer `ping` with `pong` (§3.7). No other module is involved, and it must work
  * while a run is in flight, so the caller emits it without taking a lock. */
 esp_err_t link_emit_pong(const char *reply_to, int64_t ts);
+
+/* `04` §3.1: close the port after a refused handshake. Inbound frames stop being
+ * answered — including `ping`, which `link_task` answers without the sink — and
+ * output already queued still leaves. Not exported to the host build: the reader
+ * task is board-only, so the host suite links `link.c` alone. */
+void link_close(void);
 
 /* Route for every inbound frame. `link` does not know which module consumes it. */
 typedef struct {

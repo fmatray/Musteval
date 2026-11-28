@@ -61,6 +61,14 @@ class Session:
         backoff: Sequence[float] = (1, 2, 4, 8, 15),
         on_state: Callable[[LinkState], None] | None = None,
     ) -> None:
+        # `04-protocol.md` §3.1: the `token` field is 1..64 characters, and an empty
+        # one is not "no token" — it is a token the operator meant to send. Refusing
+        # here surfaces the mistake at the command line instead of as a `link.rejected`
+        # a reader cannot tell from a wrong token.
+        if token is not None and not 1 <= len(token) <= 64:
+            raise ValueError(
+                f"link_token must be 1..64 characters, got {len(token)}"
+            )
         self._transport = transport
         self._client_version = client_version
         self._token = token

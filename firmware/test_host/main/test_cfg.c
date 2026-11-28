@@ -986,3 +986,50 @@ TEST_CASE("no loaded document names no key", "[cfg]")
     TEST_ASSERT_FALSE(cfg_ref_names_key(NULL, "k", where, sizeof where));
     TEST_ASSERT_EQUAL_STRING("", where);
 }
+
+TEST_CASE("link token verdict Arms", "[cfg]")
+{
+    /* `04-protocol.md` §3.1: with a token provisioned, `sent` must match it;
+     * without one, `sent` MUST be omitted. */
+
+    /* 1: none provisioned, none sent -> OK */
+    TEST_ASSERT_TRUE(cfg_link_token_matches(NULL, NULL));
+    TEST_ASSERT_TRUE(cfg_link_token_matches("", ""));
+
+    /* 2: none provisioned, some sent -> REJECT */
+    TEST_ASSERT_FALSE(cfg_link_token_matches(NULL, "secret"));
+    TEST_ASSERT_FALSE(cfg_link_token_matches("", "secret"));
+
+
+void test_cfg_link_token_bounded(void)
+{
+    TEST_ASSERT_TRUE(cfg_link_token_bounded(NULL));
+    TEST_ASSERT_TRUE(cfg_link_token_bounded("a"));
+    TEST_ASSERT_TRUE(cfg_link_token_bounded("a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a"));
+    TEST_ASSERT_FALSE(cfg_link_token_bounded(""));
+    TEST_ASSERT_FALSE(cfg_link_token_bounded("a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
+                                          "a"));
+}
+    /* 3: some provisioned, none sent -> REJECT */
+    TEST_ASSERT_FALSE(cfg_link_token_matches("secret", NULL));
+    TEST_ASSERT_FALSE(cfg_link_token_matches("secret", ""));
+
+    /* 4: some provisioned, matching sent -> OK */
+    TEST_ASSERT_TRUE(cfg_link_token_matches("secret", "secret"));
+
+    /* 5: some provisioned, mismatched sent -> REJECT */
+    TEST_ASSERT_FALSE(cfg_link_token_matches("secret", "wrong"));
+}
+

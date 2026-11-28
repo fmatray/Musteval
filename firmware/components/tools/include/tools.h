@@ -135,8 +135,8 @@ const char *tools_gate_host_for(const tools_builtin_t *tool, const json_node_t *
 /* --- Dispatch (board) ----------------------------------------------------- */
 
 /* The `todo` tree lives in `agent` (L3) and `tools` is L2, so the dispatch reaches
- * it through a port the caller installs (`08-code-architecture.md` §1.3: the
- * `tool_provider_t` shape, narrowed to the one tool whose state is `agent`'s).
+ * it through a port the caller installs (`08-code-architecture.md` §1.3: a downward
+ * call would be fine, an upward one is the cycle this port breaks).
  * Implemented by `agent`, wired in `agent.c`, never a direct upward call. */
 typedef struct {
     esp_err_t (*apply)(const json_node_t *args, json_doc_t **out, char *why,

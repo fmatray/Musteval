@@ -121,6 +121,16 @@ bool cfg_is_live_path(const char *path)
     return path != NULL && strncmp(path, "llm.", 4) == 0;
 }
 
+/* `04-protocol.md` §3.1: a `link_token` is 1–64 bytes. A token outside that range
+ * cannot be sent in a `hello`, so it is refused at the point it is read rather than
+ * making every handshake fail. Empty and absent are both "not set". */
+bool cfg_link_token_bounded(const char *token)
+{
+    if (token == NULL) return true;
+    size_t n = strlen(token);
+    return n >= 1 && n <= 64;
+}
+
 /* --- Secret snapshot for redaction (`06-security.md` §7 T2) ----------------
  * `cfg_redact` is pure and takes the values it should scrub; this is the storage
  * that lets the log hook call it without opening NVS per line. The values are
@@ -158,6 +168,16 @@ bool cfg_secrets_add(const char *value)
     s_secret_used += n;
     s_secret_count++;
     return true;
+}
+
+bool cfg_link_token_matches(const char *provisioned, const char *sent)
+{
+    /* `04-protocol.md` §3.1: REQUIRED when provisioned, MUST be omitted otherwise,
+     * so both directions are refusals, not defaults. */
+    if (provisioned == NULL || *provisioned == '\0') {
+        return sent == NULL || *sent == '\0';
+    }
+    return sent != NULL && strcmp(provisioned, sent) == 0;
 }
 
 bool cfg_redact_line(char *line, size_t cap)

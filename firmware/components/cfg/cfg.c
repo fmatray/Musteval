@@ -112,6 +112,9 @@ esp_err_t cfg_store_secret(const char *key, const char *value, size_t *stored)
     if (value == NULL || *value == '\0' || strlen(value) > CFG_SECRET_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (strcmp(key, "link_token") == 0 && !cfg_link_token_bounded(value)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     esp_err_t err = store_nvs_set_str(CFG_SECRETS_NAMESPACE, key, value, stored);
     if (err == ESP_OK) {
         /* A key, a length, never the value (`06-security.md` §secret handling). */
@@ -257,3 +260,31 @@ esp_err_t cfg_secrets_reload(void)
         }
     }
 }
+/* One read for both callers: `store_nvs_get_str` answers `ESP_ERR_INVALID_SIZE`
+ * for a value that does not fit, so a 1-byte probe would report every provisioned
+ * token as absent (`store.h` sizes the value before copying, on purpose). */
+static esp_err_t link_token_read(char *out, size_t cap, size_t *len)
+{
+    return store_nvs_get_str(CFG_SECRETS_NAMESPACE, "link_token", out, cap, len);
+}
+
+bool cfg_link_token_is_set(void)
+{
+    char token[CFG_SECRET_MAX];
+    size_t len = 0;
+    return link_token_read(token, sizeof token, &len) == ESP_OK && len > 0;
+}
+
+cfg_token_verdict_t cfg_link_token_verdict(const char *sent)
+{
+    char token[CFG_SECRET_MAX];
+    size_t len = 0;
+    /* `02-firmware.md` §`cfg`: a storage error reads as "not provisioned", which
+     * refuses a `hello` that carries a token. Open beats bricked: the token can
+     * only be rotated over the link the check guards. */
+    bool provisioned =
+        link_token_read(token, sizeof token, &len) == ESP_OK && len > 0;
+    return cfg_link_token_matches(provisioned ? token : NULL, sent)
+           ? CFG_TOKEN_OK : CFG_TOKEN_REJECT;
+}
+

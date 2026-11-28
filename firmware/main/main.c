@@ -39,6 +39,38 @@
 
 static const char *TAG = "musteval";
 
+/* `04-protocol.md` §6: `LINK_WAIT` answers every type but `hello` with `E_PROTOCOL`,
+ * and "handshake resets on every `hello`" — so a refused handshake is silence until
+ * the next `hello`, never a boot-long lockout. */
+typedef enum {
+    LINK_PENDING = 0,   /* no `hello` yet: `E_PROTOCOL` for anything else */
+    LINK_OPEN           /* handshake accepted: full dispatch */
+} link_auth_t;
+
+static link_auth_t s_link_auth = LINK_PENDING;
+
+static const char *frame_id(void)
+{
+    static char s_id[16];
+    link_next_id(s_id, sizeof s_id);
+    return s_id;
+}
+
+static void emit_link_rejected(void)
+{
+    /* `04` §3.1: no `hello_ack`, one `event` with `kind:"link.rejected"` and
+     * `data:{"reason":"auth"}`, then silence. No `reply_to` — the bridge keys on
+     * `kind`, and the id of a peer that failed the handshake is not trusted. */
+    json_doc_t *body = json_new_object();
+    if (body == NULL) return;
+    json_node_t *root = json_root(body);
+    json_add_string(root, "kind", "link.rejected");
+    json_node_t *data = json_add_object(root, "data");
+    if (data != NULL) json_add_string(data, "reason", "auth");
+    link_emit_body("event", frame_id(), clock_now(), NULL, body);
+    json_free(body);
+}
+
 /* `01-hardware.md` §5: the R8 module reports 8 MiB of flash and 8 MiB of octal
  * PSRAM. A mismatch is a wrong-variant or wrong-sdkconfig build, not a warning to
  * ignore, because the partition table is sized for the larger part. */
@@ -103,6 +135,7 @@ static void mcp_event_sink(const char *event, const char *server_id, const char 
 
 static void start_services(bool safe_mode)
 {
+
     if (safe_mode) {
         ESP_LOGW(TAG, "boot: safe mode: skipping network, clock and model");
         return;
@@ -232,12 +265,6 @@ static esp_err_t line_scratch_alloc(void)
  * emitted here cannot collide with one the link or agent task emits. Dispatch is
  * single-threaded (§4.16) and `link_next_id` copies under the emit lock, so a
  * per-call buffer is enough. */
-static const char *frame_id(void)
-{
-    static char s_id[16];
-    link_next_id(s_id, sizeof s_id);
-    return s_id;
-}
 
 /* `04` §3.20 requires `duration_ms` on every `command.result`. It is stamped from
  * here, one place, because a handler is not the thing that knows when the frame
@@ -1099,6 +1126,123 @@ static esp_err_t handle_secret_delete(const char *key, json_node_t *root,
     return ESP_OK;
 }
 
+/* §3.9 body: the one canonical status object, shared by the `status` command and
+ * the unsolicited push so the two cannot drift. */
+static esp_err_t status_into(json_node_t *obj)
+{
+    size_t ufs_used = 0, ufs_total = 0, wfs_used = 0, wfs_total = 0;
+    if (store_fs_usage(STORE_FS_USERFS, &ufs_used, &ufs_total) != ESP_OK ||
+        store_fs_usage(STORE_FS_WSFS, &wfs_used, &wfs_total) != ESP_OK) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    net_status_t net;
+    net_status(&net);
+    int32_t calls_hour = 0, calls_day = 0;
+    llm_counters(&calls_hour, &calls_day);
+    int32_t limit_hour = 0, limit_day = 0;
+    llm_limits(&limit_hour, &limit_day);
+    /* §3.9: the id, model and thinking level are what the chain is configured
+     * to call, so the bar names them from boot; `available` stays a claim about
+     * the last call and is asked separately. */
+    const char *llm_id = NULL, *llm_model = NULL, *llm_thinking = NULL;
+    llm_configured(&llm_id, &llm_model, &llm_thinking);
+    bool llm_available = llm_last_answer(NULL, NULL);
+    agent_status_t agent;
+    agent_status(&agent);
+    tool_counters_t tool_counts;
+    tools_counters(&tool_counts);
+    /* §3.9's `geo` and `mqtt[]` come from the two modules rather than from a
+     * fabricated idle value, so the bridge's status panel shows what is true. */
+    static link_mqtt_row_t mqtt_rows[MQTT_MAX_SERVERS];
+    mqtt_state_t brokers[MQTT_MAX_SERVERS];
+    size_t mqtt_n = mqtt_states(brokers, MQTT_MAX_SERVERS);
+    for (size_t i = 0; i < mqtt_n; i++) {
+        mqtt_rows[i].id = brokers[i].id;
+        mqtt_rows[i].connected = brokers[i].connected;
+    }
+    /* §3.9's `mcp[]` comes from the module for the same reason `mqtt[]` does. */
+    static link_mcp_row_t mcp_status_rows[MCP_MAX_SERVERS];
+    mcp_row_t servers[MCP_MAX_SERVERS];
+    size_t mcp_n = mcp_rows(servers, MCP_MAX_SERVERS);
+    for (size_t i = 0; i < mcp_n; i++) {
+        mcp_status_rows[i].id = servers[i].id;
+        mcp_status_rows[i].enabled = servers[i].enabled;
+        mcp_status_rows[i].state = servers[i].state == MCP_STATE_CONNECTED ? "connected"
+                                   : servers[i].state == MCP_STATE_ERROR ? "error"
+                                                                            : "idle";
+    }
+    geo_fix_t fix = {0};
+    bool have_geo = geo_cached_fix(&fix);
+    link_status_t st = {
+        .safe_mode = s_safe_mode,
+        .boot_failures = s_boot_failures,
+        .uptime_s = uptime_s(),
+        .boot_id = s_boot_id,
+        .userfs_used = (int64_t)ufs_used,
+        .userfs_total = (int64_t)ufs_total,
+        .wsfs_used = (int64_t)wfs_used,
+        .wsfs_total = (int64_t)wfs_total,
+        /* `04-protocol.md` §3.12 defines `heap_free` as *internal* heap and
+         * `psram_free` as PSRAM, so neither may be a bare total: with PSRAM in
+         * the default pool `esp_get_free_heap_size` reports both and reads as
+         * ample while internal SRAM — the only pool the WiFi driver and the DMA
+         * descriptors can use — is nearly gone. That is exactly how an
+         * `ESP_ERR_HTTP_CONNECT` looked like a DNS problem for hours. */
+        .heap_free = (int64_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+                                                      MALLOC_CAP_8BIT),
+        .psram_free = (int64_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        .wifi_state = net_connected()      ? "connected"
+                      : net.state == NET_STATE_FAILED    ? "failed"
+                      : net.state == NET_STATE_CONNECTING ? "connecting"
+                                                         : "off",
+        .wifi_ssid = net.ssid,
+        .wifi_rssi = net.rssi,
+        .wifi_ip = net.ip,
+        .wifi_failovers = net.failovers,
+        .time_synced = clock_synced(),
+        .time_unix = clock_now(),
+        .tz = clock_tz(),
+        .llm_provider = llm_id,
+        .llm_model = llm_model,
+        .llm_thinking = llm_thinking,
+        .llm_available = llm_available,
+        .llm_last_error = llm_last_error()[0] != '\0' ? llm_last_error() : NULL,
+        .llm_calls_hour = calls_hour,
+        .llm_calls_day = calls_day,
+        .llm_limit_hour = limit_hour,
+        .llm_limit_day = limit_day,
+        .agent_busy = agent.busy,
+        .agent_run_id = agent.run_id,
+        .agent_queue_depth = agent.queue_depth,
+        .tool_calls = tool_counts.calls,
+        .tool_failures = tool_counts.failures,
+        .have_geo = have_geo,
+        .geo_lat = have_geo ? fix.lat : 0,
+        .geo_lon = have_geo ? fix.lon : 0,
+        .geo_accuracy_m = have_geo ? fix.accuracy_m : 0,
+        .geo_age_s = have_geo ? (clock_now() - fix.source_ts) : 0,
+        .mqtt_rows = mqtt_rows,
+        .mqtt_row_count = mqtt_n,
+        .mcp_rows = mcp_status_rows,
+        .mcp_row_count = mcp_n,
+    };
+    return link_build_status(obj, &st);
+}
+
+/* `04-protocol.md` §3.9: the idle `status` push. `link_task` calls this from its
+ * read timeout with a fresh id; `NULL` reply_to is what makes it unsolicited. */
+static esp_err_t emit_periodic_status(const char *id)
+{
+    /* A pending handshake gets silence; safe mode still reports (`status` carries
+     * `sys.safe_mode`). */
+    if (s_link_auth != LINK_OPEN) return ESP_ERR_INVALID_STATE;
+    json_doc_t *body = json_new_object();
+    if (body == NULL) return ESP_ERR_NO_MEM;
+    esp_err_t err = status_into(json_root(body));
+    if (err == ESP_OK) err = link_emit_body("status", id, clock_now(), NULL, body);
+    json_free(body);
+    return err;
+}
 static void answer_command(const json_node_t *frame)
 {
     const json_node_t *args = json_get(frame, "args");
@@ -1117,108 +1261,13 @@ static void answer_command(const json_node_t *frame)
     const char *err_message = "rejected";
     esp_err_t built = ESP_FAIL;
     if (name && strcmp(name, "status") == 0) {
-        size_t ufs_used = 0, ufs_total = 0, wfs_used = 0, wfs_total = 0;
-        if (store_fs_usage(STORE_FS_USERFS, &ufs_used, &ufs_total) != ESP_OK ||
-            store_fs_usage(STORE_FS_WSFS, &wfs_used, &wfs_total) != ESP_OK) {
-            emit_failure("status", reply_to, "E_STORAGE", "Usage failed");
-            json_free(body); return;
-        }
-        net_status_t net;
-        net_status(&net);
-        int32_t calls_hour = 0, calls_day = 0;
-        llm_counters(&calls_hour, &calls_day);
-        int32_t limit_hour = 0, limit_day = 0;
-        llm_limits(&limit_hour, &limit_day);
-        /* §3.9: the id, model and thinking level are what the chain is configured
-         * to call, so the bar names them from boot; `available` stays a claim about
-         * the last call and is asked separately. */
-        const char *llm_id = NULL, *llm_model = NULL, *llm_thinking = NULL;
-        llm_configured(&llm_id, &llm_model, &llm_thinking);
-        bool llm_available = llm_last_answer(NULL, NULL);
-        agent_status_t agent;
-        agent_status(&agent);
-        tool_counters_t tool_counts;
-        tools_counters(&tool_counts);
-        /* §3.9's `geo` and `mqtt[]` come from the two modules rather than from a
-         * fabricated idle value, so the bridge's status panel shows what is true. */
-        static link_mqtt_row_t mqtt_rows[MQTT_MAX_SERVERS];
-        mqtt_state_t brokers[MQTT_MAX_SERVERS];
-        size_t mqtt_n = mqtt_states(brokers, MQTT_MAX_SERVERS);
-        for (size_t i = 0; i < mqtt_n; i++) {
-            mqtt_rows[i].id = brokers[i].id;
-            mqtt_rows[i].connected = brokers[i].connected;
-        }
-        /* §3.9's `mcp[]` comes from the module for the same reason `mqtt[]` does. */
-        static link_mcp_row_t mcp_status_rows[MCP_MAX_SERVERS];
-        mcp_row_t servers[MCP_MAX_SERVERS];
-        size_t mcp_n = mcp_rows(servers, MCP_MAX_SERVERS);
-        for (size_t i = 0; i < mcp_n; i++) {
-            mcp_status_rows[i].id = servers[i].id;
-            mcp_status_rows[i].enabled = servers[i].enabled;
-            mcp_status_rows[i].state = servers[i].state == MCP_STATE_CONNECTED ? "connected"
-                                       : servers[i].state == MCP_STATE_ERROR ? "error"
-                                                                            : "idle";
-        }
-        geo_fix_t fix = {0};
-        bool have_geo = geo_cached_fix(&fix);
-        link_status_t st = {
-            .safe_mode = s_safe_mode,
-            .boot_failures = s_boot_failures,
-            .uptime_s = uptime_s(),
-            .boot_id = s_boot_id,
-            .userfs_used = (int64_t)ufs_used,
-            .userfs_total = (int64_t)ufs_total,
-            .wsfs_used = (int64_t)wfs_used,
-            .wsfs_total = (int64_t)wfs_total,
-            /* `04-protocol.md` §3.12 defines `heap_free` as *internal* heap and
-             * `psram_free` as PSRAM, so neither may be a bare total: with PSRAM in
-             * the default pool `esp_get_free_heap_size` reports both and reads as
-             * ample while internal SRAM — the only pool the WiFi driver and the DMA
-             * descriptors can use — is nearly gone. That is exactly how an
-             * `ESP_ERR_HTTP_CONNECT` looked like a DNS problem for hours. */
-            .heap_free = (int64_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
-                                                          MALLOC_CAP_8BIT),
-            .psram_free = (int64_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-            .wifi_state = net_connected()      ? "connected"
-                          : net.state == NET_STATE_FAILED    ? "failed"
-                          : net.state == NET_STATE_CONNECTING ? "connecting"
-                                                             : "off",
-            .wifi_ssid = net.ssid,
-            .wifi_rssi = net.rssi,
-            .wifi_ip = net.ip,
-            .wifi_failovers = net.failovers,
-            .time_synced = clock_synced(),
-            .time_unix = clock_now(),
-            .tz = clock_tz(),
-            .llm_provider = llm_id,
-            .llm_model = llm_model,
-            .llm_thinking = llm_thinking,
-            .llm_available = llm_available,
-            .llm_last_error = llm_last_error()[0] != '\0' ? llm_last_error() : NULL,
-            .llm_calls_hour = calls_hour,
-            .llm_calls_day = calls_day,
-            .llm_limit_hour = limit_hour,
-            .llm_limit_day = limit_day,
-            .agent_busy = agent.busy,
-            .agent_run_id = agent.run_id,
-            .agent_queue_depth = agent.queue_depth,
-            .tool_calls = tool_counts.calls,
-            .tool_failures = tool_counts.failures,
-            .have_geo = have_geo,
-            .geo_lat = have_geo ? fix.lat : 0,
-            .geo_lon = have_geo ? fix.lon : 0,
-            .geo_accuracy_m = have_geo ? fix.accuracy_m : 0,
-            .geo_age_s = have_geo ? (clock_now() - fix.source_ts) : 0,
-            .mqtt_rows = mqtt_rows,
-            .mqtt_row_count = mqtt_n,
-            .mcp_rows = mcp_status_rows,
-            .mcp_row_count = mcp_n,
-        };
         json_node_t *result = json_add_object(root, "result");
         json_add_string(root, "name", "status");
         json_add_bool(root, "ok", true);
-        if (result == NULL || link_build_status(result, &st) != ESP_OK) {
-            emit_failure("status", reply_to, "E_STORAGE", "Status build failed");
+        esp_err_t serr = result != NULL ? status_into(result) : ESP_ERR_NO_MEM;
+        if (result == NULL || serr != ESP_OK) {
+            emit_failure("status", reply_to, "E_STORAGE",
+                         serr == ESP_ERR_INVALID_STATE ? "Usage failed" : "Status build failed");
             json_free(body); return;
         }
         built = ESP_OK;
@@ -1878,7 +1927,36 @@ static void on_link_frame(const json_node_t *frame)
     const char *type = json_string(json_get(frame, "type"));
     if (type == NULL) return;
 
+    /* §6: only `hello` is answered before the handshake. `ping` never reaches this
+     * sink — `link_task.c` answers it — so it is not exempted here; after a refusal
+     * the task stops answering at all (`link_close`). */
+    if (strcmp(type, "hello") != 0 && s_link_auth != LINK_OPEN) {
+        if (s_link_auth == LINK_PENDING) {
+            /* §6: `E_PROTOCOL` for any type sent before `hello`. Named after the
+             * command the peer tried, because that is what §3.20's `name` carries. */
+            emit_failure(type, json_string(json_get(frame, "id")), "E_PROTOCOL",
+                         "handshake required");
+        }
+        return;
+    }
+
     if (strcmp(type, "hello") == 0) {
+        const char *sent = json_string(json_get(frame, "token"));
+        if (cfg_link_token_verdict(sent) == CFG_TOKEN_REJECT) {
+            /* `04` §3.1: no `hello_ack`, one `link.rejected`, then the port is
+             * closed — `link_close` stops the reader answering anything, `ping`
+             * included, because that is answered inside `link_task`. */
+            /* The value is never logged (T1); which side of the rule was broken is
+             * what the operator needs, and it is what the console can show. */
+            ESP_LOGW(TAG, "handshake rejected: %s",
+                     cfg_link_token_is_set() ? "token mismatch"
+                                             : "token sent to unprovisioned device");
+            emit_link_rejected();
+            link_close();
+            return;
+        }
+        s_link_auth = LINK_OPEN;
+
         const char *reply_to = json_string(json_get(frame, "id"));
         /* `04` §4.11: `serial_connected` fires on the `LINK_WAIT` → `LINK_UP`
          * transition, and `hello` is that transition — the host opened the port and
@@ -1915,6 +1993,10 @@ static void on_link_frame(const json_node_t *frame)
         }
         json_free(body);
         json_free(caps);
+        /* `04` §3.9: `status` is pushed "immediately after handshake" as well as every
+         * 30 s, so a bar never waits for the first timer tick to learn the wifi. */
+        (void)emit_periodic_status(frame_id());
+        link_status_mark_pushed();
         return;
     }
 
@@ -2144,6 +2226,9 @@ void app_main(void)
                       "will answer E_INTERNAL");
     }
     err = link_start();
+    if (err == ESP_OK) {
+        link_set_status_source(emit_periodic_status);
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "link: start failed: %s: the device is unreachable",
                  esp_err_to_name(err));
