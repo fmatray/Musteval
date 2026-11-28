@@ -196,7 +196,7 @@ TEST_CASE("the utc offset is normalized to one canonical form", "[geo]")
     }
     const char *bad[] = {"+1:00", "0100", "UTC", ""};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        strcpy(buf, "x");
+        memcpy(buf, "x", 2);
         TEST_ASSERT_FALSE_MESSAGE(geo_normalize_utc_offset(bad[i], buf, sizeof buf), bad[i]);
         TEST_ASSERT_EQUAL_STRING("", buf);
     }

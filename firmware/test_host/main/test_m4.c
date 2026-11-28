@@ -1604,8 +1604,8 @@ TEST_CASE("agent_parse_reply reports a trace it had to cut", "[m4]")
                         "\"content\":\"ok\",\"thinking\":\"");
     TEST_ASSERT_GREATER_THAN_INT(0, head);
     memset(body + head, 'x', payload);
-    strcpy(body + head + payload,
-           "\"},\"finish_reason\":\"stop\"}]}");
+    static const char tail[] = "\"},\"finish_reason\":\"stop\"}]}";
+    memcpy(body + head + payload, tail, sizeof tail);
     agent_reply_t *reply = (agent_reply_t *)calloc(1, sizeof(agent_reply_t));
     TEST_ASSERT_NOT_NULL(reply);
     TEST_ASSERT_EQUAL_INT(ESP_OK,

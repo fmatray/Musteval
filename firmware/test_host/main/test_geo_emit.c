@@ -13,24 +13,25 @@
 
 TEST_CASE("geo_add_place emits every member the provider sent", "[geo]")
 {
-    geo_fix_t fix = {0};
-    strcpy(fix.city, "Paris");
-    strcpy(fix.region, "Ile-de-France");
-    strcpy(fix.region_code, "IDF");
-    strcpy(fix.country, "France");
-    strcpy(fix.country_code, "FR");
-    strcpy(fix.country_code_iso3, "FRA");
-    strcpy(fix.country_capital, "Paris");
-    strcpy(fix.country_tld, ".fr");
-    strcpy(fix.continent_code, "EU");
+    geo_fix_t fix = {
+        .city = "Paris",
+        .region = "Ile-de-France",
+        .region_code = "IDF",
+        .country = "France",
+        .country_code = "FR",
+        .country_code_iso3 = "FRA",
+        .country_capital = "Paris",
+        .country_tld = ".fr",
+        .continent_code = "EU",
+        .postal = "75001",
+        .country_calling_code = "+33",
+        .timezone = "Europe/Paris",
+        .utc_offset = "+01:00",
+        .currency = "EUR",
+        .currency_name = "Euro",
+        .languages = "fr-FR,frp,br",
+    };
     fix.in_eu = 1;
-    strcpy(fix.postal, "75001");
-    strcpy(fix.country_calling_code, "+33");
-    strcpy(fix.timezone, "Europe/Paris");
-    strcpy(fix.utc_offset, "+01:00");
-    strcpy(fix.currency, "EUR");
-    strcpy(fix.currency_name, "Euro");
-    strcpy(fix.languages, "fr-FR,frp,br");
 
     json_doc_t *doc = json_new_object();
     TEST_ASSERT_NOT_NULL(doc);
@@ -70,9 +71,10 @@ TEST_CASE("geo_add_place emits every member the provider sent", "[geo]")
 
 TEST_CASE("geo_add_place omits every member the provider did not send", "[geo]")
 {
-    geo_fix_t fix = {0};
-    strcpy(fix.city, "Paris");
-    /* `in_eu` stays at its `{0}` value here on purpose: zero-initialising the struct
+    geo_fix_t fix = {
+        .city = "Paris",
+    };
+    /* `in_eu` stays at its zero-initialised value here on purpose: zero-initialising the struct
      * means `0`, which is a claim, so this case covers the empty strings only. The
      * tri-state case below covers the boolean. */
     fix.in_eu = -1;

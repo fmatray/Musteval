@@ -102,14 +102,15 @@ static esp_err_t project_reply(const tools_declared_t *tool, const char *body,
      * reported, the same rule `http.get` applies to a long reply (`docs/tools/web.md`).
      * The cut backs up to a character boundary so the result is never half a UTF-8
      * sequence. */
-    char *copy = malloc(strlen(body) + 1);
+    size_t body_len = strlen(body) + 1;
+    char *copy = malloc(body_len);
     if (copy == NULL) {
         json_free(parsed);
         json_free(*out);
         *out = NULL;
         return ESP_ERR_NO_MEM;
     }
-    strcpy(copy, body);
+    memcpy(copy, body, body_len);
     tools_result_add_content(root, copy);
     free(copy);
     json_free(parsed);
