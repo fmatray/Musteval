@@ -12,7 +12,6 @@ import time
 from typing import Any
 
 from textual.app import App, ComposeResult
-from textual.css.query import NoMatches
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from rich.markdown import Markdown
@@ -109,10 +108,8 @@ COMPLETION_ROWS = 8
 EXPORT_MAX_LINES = 5000
 
 
-def _entries_note(result: dict[str, Any] | None) -> str:
+def _entries_note(result: dict[str, Any]) -> str:
     """How many entries a delete took with it, when the device says so."""
-    if not isinstance(result, dict):
-        return ""
     entries = result.get("entries")
     return f" and {entries} entries" if entries else ""
 
@@ -1100,6 +1097,11 @@ class BridgeApp(App):
         self.session = session
         self._state: dict[str, Any] = {}
         self._last_status: dict[str, Any] = {}
+        #: True once `_start` has run an attempt. It means "started", not
+        #: "connected": a first connect that failed still leaves this set, so a
+        #: later reconnect is a recovery and refetches rather than looking like the
+        #: initial connect `_start` already asked for.
+        self._started = False
         self._config: dict[str, Any] = {}
         #: `_config` is empty both before the first fetch and when the device
         #: reports nothing, so a flag decides whether a fetch already happened.
@@ -1185,7 +1187,7 @@ class BridgeApp(App):
         self.session.install_sink(self._on_frame)
         # A link drop sends no frame: without this the bar would sit at
         # `linked` through an outage (`05` §5.1).
-        self.session.install_state_hook(lambda _state: self._refresh_bar())
+        self.session.install_state_hook(self._on_link_state)
         for name in ("status", "tasks", "logs", "settings", "mqtt", "files"):
             self.query_one(f"#{name}").display = False
         # `05` §5.9: the splash is the first thing a reader sees. Headless runs
@@ -1199,15 +1201,38 @@ class BridgeApp(App):
         # transport, or the handshake can never complete.
         self.run_worker(self._start(), exclusive=False)
 
+    def _on_link_state(self, state: LinkState) -> None:
+        """`05` §5.1: every fact on the bar follows the link, so a transition redraws.
+
+        A *re*connect also refetches: `hello_ack` is a reply type, so the session
+        resolves it on the pending future and never hands it to the sink. After a
+        `/sys reboot` therefore nothing tells the app the device came back with a
+        new `boot_id`, and `_state` would keep the dead run's `capabilities` — the
+        pre-reboot tool set `/mcp` renders from. `_attempt` stores the ack before it
+        sets `CONNECTED` (`client/session.py`), so the fresh one is already in hand
+        here, and adopting it is what `_start` does for the first connect.
+        """
+        if state is LinkState.CONNECTED and self._started:
+            # Non-None on arrival: `_attempt` stores the ack before it raises the
+            # state hook, and only `stop()` clears it, which also goes `DOWN`.
+            self._on_hello_ack(self.session.hello_ack)
+            self.run_worker(self._request("status"))
+            return
+        self._refresh_bar()
+
     async def _start(self) -> None:
         await self.session.connect()
+        # Set after the attempt, not before: `connect()` raises the state hook to
+        # `CONNECTED` before it returns, so a flag set earlier would make the first
+        # handshake look like a reconnect and emit its greeting twice. Set on both
+        # outcomes, because a first connect that was refused is still "started".
+        self._started = True
         if self.session.state is not LinkState.CONNECTED:
             self._chat().write(f"[{self.session.state.value}]")
             return
         self._refresh_bar()
-        ack = self.session.hello_ack
-        if ack is not None:
-            self._on_hello_ack(ack)
+        # As above: `CONNECTED` implies the ack is stored.
+        self._on_hello_ack(self.session.hello_ack)
         await self._request("status")
 
     def action_help(self) -> None:
@@ -1913,11 +1938,10 @@ class BridgeApp(App):
         rtt = self.session.last_rtt_ms
         if rtt is None:
             return
-        try:
-            screen = self.query_one("#status", StatusScreen)
-        except NoMatches:
-            return
-        screen.show_latency(rtt)
+        # `#status` is composed with the window and never removed, and `App.query_one`
+        # walks the whole tree rather than the top screen, so a modal on top cannot
+        # hide it: the grid is always there to paint.
+        self.query_one("#status", StatusScreen).show_latency(rtt)
         # `05-bridge.md` §10 calls `/ping` the latency check, so a reader who typed
         # it must see the number without knowing to open the Status screen. The
         # heartbeat stays silent: a line every 10 s would bury the conversation.
@@ -1984,6 +2008,12 @@ class BridgeApp(App):
             # renderer, so the two verbs cannot drift apart.
             for line in reload_lines(result):
                 self._chat().write(line)
+            # `04` §4.2 reran the boot sequence and re-read the document: wifi, time,
+            # the provider chain and `mqtt` all moved, and the bar and settings grid
+            # still hold the values from before it. A reload is a fact change with no
+            # `config.set` behind it, so it needs its own refetch.
+            self.run_worker(self._request("status"))
+            self.run_worker(self._fetch_config())
             return
         if name == "reboot" and isinstance(result, dict):
             self._chat().write(reboot_line(result))
@@ -2068,7 +2098,10 @@ class BridgeApp(App):
             # Consumed by the editor modal; echoing the body here would print
             # the whole file into the chat log.
             return
-        if name in ("sandbox.write", "sandbox.delete"):
+        if name in ("sandbox.write", "sandbox.delete") and isinstance(result, dict):
+            # The guard is not decoration: `04` §4.30 lets `result` be absent on a
+            # malformed reply, and `result.get('path')` on `None` raised inside the
+            # handler — killing the very line that was supposed to report the write.
             self._chat().write(
                 f"{name} {result.get('path')} "
                 + ("created" if result.get("created") else "ok")
@@ -2685,6 +2718,17 @@ class BridgeApp(App):
         if reply.type != "command.result":
             return False, "unexpected reply"
         if reply.body.get("ok"):
+            # `05` §5.1: an *applied* `config.set` moved a fact the bar names, and a
+            # `reload` reran the boot sequence behind every fact. `_request` reaches
+            # `_on_command_result`, which refreshes; these writes come from
+            # `/providers`, `/model`, `/thinking` and `/onboard` and bypassed it, so
+            # the bar named the model the reader had just replaced.
+            result = reply.body.get("result")
+            result = result if isinstance(result, dict) else {}
+            if (kind == "config" and result.get("applied")) or (
+                kind == "command" and body.get("name") == "reload"
+            ):
+                self.run_worker(self._request("status"))
             return True, ""
         error = reply.body.get("error")
         code = error.get("code") if isinstance(error, dict) else error
@@ -3184,14 +3228,13 @@ class BridgeApp(App):
         scan can succeed *and* be partial, and a caller that treated the truncation as
         a refusal would throw away the rows it did return.
         """
-        try:
-            async with self._working(
-                "scanning for networks",
-                "wifi.scan; a few seconds, longer in a busy band",
-            ):
-                result, note = await self._quiet("wifi.scan")
-        except (SessionError, asyncio.TimeoutError):
-            return [], "scan unavailable", None
+        # No `except` here: `_quiet` absorbs a dead link itself and reports it as a
+        # note, so nothing it raises can reach this frame.
+        async with self._working(
+            "scanning for networks",
+            "wifi.scan; a few seconds, longer in a busy band",
+        ):
+            result, note = await self._quiet("wifi.scan")
         if not isinstance(result, dict):
             # `05` §7.2's notes are pinned by `test_ui_app_errors.py`, and the code the
             # device named is the part a reader acts on.

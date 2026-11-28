@@ -484,7 +484,7 @@ def test_vllm_writes_the_effort_name_its_template_reads():
     assert entry.extra_body("high") == {"reasoning_effort": "high"}
 
 
-def test_without_level_keeps_every_other_member():
+def test_without_level_keeps_a_float_member():
     """`/thinking` writes the whole array (`05` §7.2), so a `temperature` in the
     reader's entry must survive the level write."""
     entry = providers.find("groq")

@@ -217,6 +217,18 @@ The primary interaction pane.
     narrow window loses the rightmost facts rather than showing half a word or
     the composer. The link word is never dropped: an empty bar would say less
     than a short one.
+  - The redraw reads state already in hand, and that state is only as fresh as the
+    last `status` the bridge holds. So a redraw is paired with a refetch wherever
+    the frame that caused it did not carry a new status: an applied `config.set`
+    and a `reload` ask again, and so does a *re*connect — `hello_ack` is a reply
+    type, so the session resolves it on the pending future and never hands it to
+    the sink, which is why a reboot would otherwise leave the bar and the Status
+    grid describing the boot that just ended. A write the device reports as not
+    applied changed nothing the bar reads and costs no round trip. The refetch
+    reaches `_request` whichever path sent the write: `/providers`, `/model`,
+    `/thinking` and `/onboard` go through `_send_body`, which bypassed the reply
+    handler the Settings grid used, and that is what made those four the paths that
+    did not refresh.
   - When `agent.start` arrives, a spinner is displayed.
   - `agent.tool` and `agent.tool_result` are rendered as collapsed "tool calls" (expandable).
   - `agent.final` stops the spinner and renders the assistant's answer. When the
@@ -540,7 +552,9 @@ working directory, and writes what `sandbox.read` returned. A device reply with
 `truncated:true` is refused: `04` §4.18 caps a read at 8192 raw bytes and forbids a
 second frame, so the file on the host would be a prefix presented as a file. The
 browser says how long the device file is and stops, rather than writing a short
-copy the reader has no way to notice.
+copy the reader has no way to notice. A read that returns no `result` at all is the
+same refusal by another route — the device answered nothing, which is not an empty
+file — and it writes nothing rather than leaving a zero-byte copy under the name.
 
 Downloading a directory walks it with `sandbox.list` and, for each file, one
 `sandbox.read`, writing the tree under the chosen host directory. It refuses before
@@ -1168,7 +1182,7 @@ by re-sending the old body; delete is not, so it is the one place the bridge blo
 on input.
 
 `/tools` asks the device for `tools.list` (`04-protocol.md` §4.29), which carries
-every tool the build holds — the 27 built-ins, the declarative tools loaded from
+every tool the build holds — the 28 built-ins, the declarative tools loaded from
 `/tools/*.json`, and the MCP tool names — with its description and whether the model
 may call it now. A name the model cannot call is still a row, because that row is how
 a reader discovers the name to type after `/tool enable`. What stays unavailable is the
@@ -1346,7 +1360,10 @@ and the one that destroys history, so it asks first:
 
 1. It sends `context.budget`, and refuses in chat when there is nothing to compact:
    `compact: the conversation is empty`. The check is the device's own count, not the
-   pane's, because `/clear` is not the only thing that empties a history.
+   pane's, because `/clear` is not the only thing that empties a history. A budget
+   that never arrived stops the run the same way and says why
+   (`compact: the device did not answer in time`): a compaction on numbers it could
+   not read would be a summary of a guess.
 2. It confirms in a modal naming what will be lost: the message count and the bytes,
    from the same reply. `Esc` cancels with `compact cancelled`, so a modal opened by
    mistake cannot spend a request and rewrite the history.

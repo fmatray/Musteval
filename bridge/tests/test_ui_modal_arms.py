@@ -912,3 +912,103 @@ async def test_enter_applies_the_custom_form_from_the_passphrase_field():
         await pilot.press("enter")
         await pilot.pause(0.1)
         assert pilot.app.dismissed["value"] == {"ssid": "cafe", "password": "pw"}
+
+
+async def test_enter_on_the_model_list_answers_the_highlighted_name():
+    """`05` §7.3: Enter on the list tab takes the row under the cursor.
+
+    The tabs exist so the list can answer at all, so the gesture that proves it is
+    a real Enter on the list pane — every other test here stubs `push_screen_wait`
+    and never enters the `OptionSelected` handler this drives.
+    """
+    picker = ModelPicker("ollama", "Ollama", ["a", "b"], "a")
+    async with _host(picker).run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert pilot.app.dismissed["value"] == "b"
+
+
+def test_a_stored_level_the_provider_can_express_is_offered_back():
+    """`17` §6: Ollama names its levels per model, so a stored `max` on a model whose
+    published set says `low` is still the reader's setting. Dropping it would show
+    `low` on a re-run and write a level they never chose."""
+    row = providers_mod.find("ollama")
+    assert row is not None
+    efforts = {"glm": ("low",)}
+    assert _thinking_levels(ENTRIES, "ollama", "max", model="glm", efforts=efforts) == [
+        "low", "max",
+    ]
+
+
+def test_a_stored_level_the_provider_cannot_express_is_not_offered():
+    """`05` §7.1: `anthropic` has no `extra_body` shape, so writing `max` there is a
+    400. A stored value the row cannot carry must not appear in the picker."""
+    assert _thinking_levels(ENTRIES, "anthropic", "max") == []
+
+
+async def test_tab_on_a_picker_with_no_models_changes_nothing():
+    """`05` §7.3: a provider that published no list has one pane. `Tab` there must
+    not move focus to a list widget that does not exist."""
+    picker = ModelPicker("groq", "Groq", [], "")
+    async with _host(picker).run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.1)
+        screen = pilot.app.screen
+        before = screen._active()
+        await pilot.press("tab")
+        await pilot.pause(0.05)
+        assert screen._active() == before == "type"
+        assert screen.query_one("#step-model").has_focus
+
+
+async def test_escape_closes_the_info_modal():
+    """`05` §5.10: `/sys status` is a glance, so Esc returns the reader to the
+    composer with its half-typed prompt intact."""
+    modal = modals.InfoModal("status", [("heap", ["free: 100 KiB"])])
+    async with _host(modal).run_test(size=(90, 28)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("escape")
+        await pilot.pause(0.1)
+        assert pilot.app.dismissed["value"] is None
+
+
+async def test_an_empty_needle_never_replaces():
+    """`05` §5.8: the find bar is two Enters — needle, then replacement. Enter on an
+    empty needle and then type a replacement, and an unguarded replace-all would
+    insert it between every character of the buffer."""
+    editor = FilePrompt("a.txt", "body")
+    async with _host(editor).run_test(size=(100, 32)) as pilot:
+        await pilot.pause(0.1)
+        screen = pilot.app.screen
+        screen.action_find()
+        await pilot.press("enter")  # empty needle
+        await pilot.pause(0.05)
+        assert screen._query == ""
+        await pilot.press("X", "Y")  # the replacement the second Enter would apply
+        await pilot.pause(0.05)
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert screen.query_one("#file-body").text == "body"
+
+
+async def test_dropping_the_last_phase_leaves_an_empty_tree_with_no_highlight():
+    """`05` §6.2: `Ctrl+D` twice on the only phase empties the list. The rebuild has a
+    stale "keep this row selected" target and must not resurrect a highlight that no
+    longer has a row — the next `Ctrl+N` seeds the first phase from that blank state."""
+    from bridge.ui.modals import TodoEditor
+
+    async with _host(TodoEditor([{"name": "solo", "tasks": []}])).run_test(
+        size=(100, 30)
+    ) as pilot:
+        await pilot.pause(0.1)
+        editor = pilot.app.screen
+        editor.query_one("#todo-tree").highlighted = 0
+        editor.action_drop()
+        await pilot.pause(0.05)
+        editor.action_drop()
+        await pilot.pause(0.05)
+        tree = editor.query_one("#todo-tree")
+        assert editor._rows == []
+        assert tree.highlighted is None
+        assert tree.option_count == 0

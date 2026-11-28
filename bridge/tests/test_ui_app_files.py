@@ -12,6 +12,9 @@ import json
 
 import pytest
 
+from bridge.client.session import SessionError
+from bridge.commands import todo_init
+from bridge.protocol import Frame
 from bridge.ui.app import SANDBOX_ROOT, FilesScreen
 from bridge.ui.modals import FilePrompt
 from bridge.ui.testing import chat_lines
@@ -410,3 +413,176 @@ async def test_a_delete_reply_reports_how_many_entries_it_took():
         await app.delete_entry()
         await pilot.pause(0.3)
         assert "and 1 entries" in _text(app)
+
+
+async def test_a_write_reply_with_no_result_reports_rather_than_raising():
+    """`04` §4.30 lets a malformed reply omit `result`. The `sandbox.write` arm read
+    `result.get('path')` before narrowing it, so that reply raised `AttributeError`
+    inside the reply handler — killing the handler and the chat line meant to report
+    the write. The arm now narrows, so the reader gets a line instead of a dead screen.
+    """
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        before = len(_text(app))
+        app._on_command_result(Frame(
+            type="command.result", id="d-9", ts=0,
+            body={"name": "sandbox.write", "ok": True, "duration_ms": 1},
+        ))
+        await pilot.pause(0.1)
+        # The handler survived and said something; a raise would have left no line.
+        assert len(_text(app)) > before
+
+
+async def test_editing_a_directory_opens_nothing():
+    """`05` §5.8: `Ctrl+E` edits a file. A directory is entered, not opened as text,
+    and the editor modal is the only thing that can write — so a directory here
+    must not even reach `sandbox.read`."""
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        app._files().selected_entry = lambda: (SANDBOX_ROOT + "runs/", "dir")
+        opened = []
+        app.push_screen_wait = lambda screen: opened.append(screen) or _none(screen)
+        before = len(_sandbox_frames(app))
+        await app.edit_file()
+        await pilot.pause(0.1)
+        assert opened == []
+        assert len(_sandbox_frames(app)) == before
+
+
+async def test_a_file_above_the_read_cap_is_not_opened_for_editing():
+    """`05` §5.8: editing a partial file saves the cut over the original, so a
+    truncated read opens no editor and says why."""
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        app._files().selected_entry = lambda: (SANDBOX_ROOT + "big.txt", "file")
+        real = app._request
+
+        async def truncated(name, args=None, **kwargs):
+            if name == "sandbox.read":
+                return {"text": "x" * 10, "truncated": True, "bytes": 5_000_000}
+            return await real(name, args, **kwargs)
+
+        app._request = truncated  # type: ignore[assignment]
+        opened = []
+
+        async def waiter(screen):
+            opened.append(screen)
+            return None
+
+        app.push_screen_wait = waiter  # type: ignore[method-assign]
+        await app.edit_file()
+        await pilot.pause(0.1)
+        assert opened == []
+        assert "above the read cap" in _text(app)
+
+
+async def test_a_download_of_a_truncated_file_writes_no_prefix(tmp_path):
+    """`05` §5.8.1: the read cap cuts the body, so a copy of a truncated read is a
+    prefix of the file under the original's name. Refuse and name the size."""
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        app._files().selected_entry = lambda: (SANDBOX_ROOT + "big.txt", "file")
+        real = app._request
+
+        async def truncated(name, args=None, **kwargs):
+            if name == "sandbox.read":
+                return {"text": "x" * 10, "truncated": True, "bytes": 5_000_000}
+            return await real(name, args, **kwargs)
+
+        app._request = truncated  # type: ignore[assignment]
+        app.push_screen_wait = _answering(str(tmp_path / "copy.txt"))  # type: ignore[method-assign]
+        await app.download_entry()
+        await pilot.pause(0.1)
+        assert not (tmp_path / "copy.txt").exists()
+        assert "above the 8192-byte read cap" in _text(app)
+
+
+
+async def test_ctrl_e_on_the_files_screen_edits_the_highlighted_file():
+    """`05` §6.2: the key on the screen is the gesture; calling `edit_file` directly
+    would leave the binding able to rot unnoticed."""
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        opened: list[str] = []
+        app._files().selected_entry = lambda: (SANDBOX_ROOT + "a.txt", "file")
+
+        async def view(path):
+            opened.append(path)
+
+        app.view_file = view  # type: ignore[method-assign]
+        app.query_one(FilesScreen).focus()
+        await pilot.press("ctrl+e")
+        await pilot.pause(0.2)
+        assert opened == [SANDBOX_ROOT + "a.txt"]
+
+
+async def test_a_completed_todo_edit_sends_the_plan():
+    """`05` §7: the editor returning frames is what a reader who pressed Save produced;
+    the unchanged-tree case must not be the only one that reaches the send."""
+    from bridge.ui.modals import TodoEditor
+
+    tree = [{"name": "One", "tasks": [{"content": "a", "status": "pending"}]}]
+
+    app = _app()
+    async with app.run_test() as pilot:
+        real = app._request
+
+        async def view(name, args=None, **kwargs):
+            # Only the two reads are answered here; the `init` the editor produced
+            # must reach the link, so it falls through to the real request.
+            if name == "todo.apply" and (args or {}).get("op") == "view":
+                return {"phases": tree}
+            return await real(name, args, **kwargs)
+
+        async def editor(_screen):
+            return todo_init(tree)
+
+        app._request = view  # type: ignore[assignment]
+        app.push_screen_wait = editor  # type: ignore[method-assign]
+        app._todo_tree = list(tree)
+        before = len(app.session._transport.written)
+        await app._edit_todo()
+        written = [json.loads(line) for line in app.session._transport.written[before:]]
+        assert [f for f in written
+                if (f.get("args") or {}).get("op") == "init"]
+        assert "changed while you were editing" not in _text(app)
+
+
+async def test_compact_names_a_budget_it_cannot_read():
+    """`05` §7.5: a compaction on numbers it could not read is a summary of a guess, so
+    a budget that never arrived stops the run and says which step failed."""
+    app = _app()
+    async with app.run_test() as pilot:
+        async def budget(frame):
+            raise SessionError("the link is down")
+
+        app.session.request = budget  # type: ignore[assignment]
+        await app._compact(["4"])
+        await pilot.pause(0.1)
+        assert "compact: the device did not answer in time" in _text(app)
+
+
+async def test_a_download_of_a_file_the_device_does_not_answer_writes_nothing(tmp_path):
+    """`05` §5.8.1: a read that returns no result is not an empty file. Writing the
+    target anyway would leave a zero-byte copy under the original's name."""
+    app = _app()
+    async with app.run_test() as pilot:
+        await _open_files(pilot, app)
+        app._files().selected_entry = lambda: (SANDBOX_ROOT + "a.txt", "file")
+        real = app._request
+
+        async def silent(name, args=None, **kwargs):
+            if name == "sandbox.read":
+                return None
+            return await real(name, args, **kwargs)
+
+        app._request = silent  # type: ignore[assignment]
+        app.push_screen_wait = _answering(str(tmp_path / "copy.txt"))  # type: ignore[method-assign]
+        await app.download_entry()
+        await pilot.pause(0.1)
+        assert not (tmp_path / "copy.txt").exists()

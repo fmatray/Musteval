@@ -142,6 +142,21 @@ async def test_a_reset_counter_result_names_the_previous_count():
     await _run(_device(), body)
 
 
+async def test_a_reset_on_a_healthy_boot_does_not_promise_a_safe_mode_lift():
+    """`04` §4.23: `safe_mode` is absent when the counter was the only thing wrong, so
+    a reader on a normal boot is told the count and nothing else."""
+
+    async def body(app, pilot):
+        app._on_command_result(
+            Frame(type="command.result", id="d-9", ts=0,
+                  body=_result_body("sys.reset_counter", {"previous": 2}))
+        )
+        await _await_chat(pilot, app, "boot failures: 2 -> 0")
+        assert "safe mode" not in _text(app)
+
+    await _run(_device(), body)
+
+
 async def test_a_secret_result_names_the_key_and_the_length_never_the_value():
     """`06` §A1: the reply carries a length, and the chat line says so."""
     body_frame = {"key": "wifi_psk", "length": 12}

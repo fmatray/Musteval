@@ -1481,3 +1481,27 @@ def test_history_in_a_bare_filename_saves_without_a_parent_directory(tmp_path, m
     h.add("kept")
     assert (tmp_path / "h.ndjson").exists()
     assert PromptHistory(path="h.ndjson").previous("") == "kept"
+
+
+async def test_a_line_arriving_under_an_active_filter_is_buffered_but_not_shown():
+    """`05` §5.4: the filter applies to lines as they arrive, not only when it is
+    set. A line below the level must still reach the buffer, so raising the level
+    later reveals history the reader was not watching at the time."""
+    session = Session(FakeTransport(on_write=_reply), ack_timeout=1, ping_interval=99)
+    app = BridgeApp(session)
+    async with app.run_test() as pilot:
+        await _connected(pilot)
+        app.action_show("logs")
+        await pilot.pause(0.1)
+        logs = app.query_one("#logs")
+        logs.apply_filter("", "error")
+        app._on_log(Frame(type="log", id="d-1", ts=0,
+                          body={"level": "info", "tag": "llm", "msg": "hidden-one"}))
+        await pilot.pause(0.1)
+        shown = app.query_one("#log-body")
+        assert "hidden-one" not in "\n".join(str(line.text) for line in shown.lines)
+        assert len(logs.buffer) == 1
+        logs.apply_filter("", "debug")
+        await pilot.pause(0.1)
+        assert "hidden-one" in "\n".join(str(line.text) for line in shown.lines)
+        await session.close()

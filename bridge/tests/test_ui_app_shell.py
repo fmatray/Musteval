@@ -712,3 +712,16 @@ async def test_a_bracket_in_a_modal_title_does_not_take_the_screen_down() -> Non
             app.pop_screen()
             await pilot.pause()
     await session.close()
+
+
+async def test_a_line_written_while_the_pane_is_gone_is_dropped_not_raised():
+    """`05` §5.1: teardown removes the children before the screen itself, so a
+    reply landing mid-shutdown has no `#chat-log` to reach. Raising there would
+    turn a clean exit into a traceback on the way out."""
+
+    async def body(app, pilot):
+        log = app.query_one("#chat-log")
+        await log.remove()
+        app.query_one(ChatScreen).write("a reply that arrived too late")
+
+    await _run(_device(), body)

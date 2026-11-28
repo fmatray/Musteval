@@ -15,7 +15,8 @@ import urllib.error
 
 import pytest
 
-from bridge.client import Session
+from bridge.client import LinkState, Session
+from bridge.client.session import SessionError
 from bridge.link import FakeTransport
 from bridge.protocol import Frame, encode, reset_ids
 from bridge.ui import BridgeApp
@@ -1160,20 +1161,22 @@ async def test_device_push_frames_reach_the_screen_that_owns_them():
     await _run(reply, body)
 
 
-async def test_a_pong_with_no_status_grid_does_not_raise():
-    """`05` §10: the heartbeat lands before the first `status` on a fresh link, and
-    a missing grid must not take the app down."""
+async def test_a_pong_before_the_first_status_measures_nothing_and_says_nothing():
+    """`05` §10: the heartbeat can land before the first `status`, and there is no
+    round trip to report yet. The reader's `/ping` is answered from the grid, so an
+    unmeasured pong must stay silent rather than print `pong: None ms`."""
 
     async def body(app, pilot):
-        # No status yet: the handler must return rather than raise on a missing grid.
         app.session.last_rtt_ms = None
+        app._reader_pinged = True
         app._on_pong(Frame(type="pong", id="d-1", ts=0, body={}))
         await pilot.pause(0.05)
-        # A status with no grid mounted cannot be painted either.
-        app._last_status = {}
+        assert "pong" not in _text(app)
+        # The flag survives the silent pong, so the next measured one still answers.
         app.session.last_rtt_ms = 4.0
         app._on_pong(Frame(type="pong", id="d-1", ts=0, body={}))
         await pilot.pause(0.05)
+        assert "pong: 4.0 ms" in _text(app)
 
     await _run(_device(), body)
 
@@ -1862,6 +1865,37 @@ async def test_adding_a_network_with_a_dead_radio_says_so_in_the_form():
         assert "no networks heard" not in _text(app)
 
     await _run(_device(drop={"wifi.scan"}), body)
+
+
+async def test_a_scan_of_a_dead_link_is_reported_as_unavailable_not_as_a_blank_list():
+    """`05` §7.2 lists three answers — refused, heard only known, truncated — and a
+    fourth case has no device code to report: the link itself is down. Nothing heard
+    is not nothing there, so the form says the scan did not happen."""
+    seen = []
+
+    async def body(app, pilot):
+        async def dead(frame):
+            raise SessionError("the link is down")
+
+        app.session.request = dead  # type: ignore[assignment]
+        answers = ["add a network", "from the scan", None]
+
+        async def drive(screen):
+            seen.append(screen)
+            return answers.pop(0)
+
+        app.push_screen_wait = drive  # type: ignore[method-assign]
+        app._config_fetched = True
+        app._config = {"wifi": {"networks": [
+            {"ssid": "home", "password_ref": "nvs:k"}
+        ]}}
+        await app._wifi_edit()
+        form = seen[-1]
+        assert form.note.startswith("scan unavailable")
+        assert "Ctrl+R" in form.note
+        assert form.scan == []
+
+    await _run(_device(), body)
 
 
 async def test_wifi_list_with_a_dead_radio_lists_the_rows_as_unknown():
@@ -2969,3 +3003,193 @@ async def test_an_add_whose_array_write_is_refused_says_so_and_keeps_the_key():
         assert "provider add: refused (document rejected)" in _text(app)
 
     await _run(_device(overrides={"config.set": "document rejected"}), body)
+
+
+# --- status refresh (`05` §5.1) ---------------------------------------------
+
+
+def _status_calls(written: list[bytes]) -> int:
+    return sum(
+        1 for frame in written
+        if b'"name":"status"' in frame or b'"name": "status"' in frame
+    )
+
+
+async def test_a_reload_refetches_the_facts_it_rebuilt():
+    """`04` §4.2 reran the boot sequence: wifi, time, the provider and `mqtt` all
+    moved, and no `config.set` carried them. The bar and the Status grid read
+    `_last_status`, so a reply that only printed its warnings left both describing
+    the boot the reload replaced."""
+    inner = _device()
+    seen = {"status": 0, "config": 0}
+
+    def reply(line: bytes) -> list[bytes]:
+        frame = json.loads(line)
+        name = frame.get("name")
+        if name == "status":
+            seen["status"] += 1
+        if name == "config.get":
+            seen["config"] += 1
+        return inner(line)
+
+    async def body(app, pilot):
+        before = seen["status"]
+        app.submit("/sys reload")
+        await _await_chat(pilot, app, "reloaded")
+        for _ in range(120):
+            if seen["status"] > before and seen["config"] >= 1:
+                break
+            await pilot.pause(0.02)
+        assert seen["status"] > before, "reload did not refetch status"
+        assert seen["config"] >= 1, "reload did not refetch the document"
+
+    await _run(reply, body)
+
+
+async def test_a_providers_write_refetches_the_bar_it_bypassed():
+    """`/providers` writes through `_send_body`, not `_request`, so it never reached
+    `_on_command_result`. That path was the one that refreshed the bar on an applied
+    write, which is why the wizard left the old provider on the bar."""
+    inner = _device()
+    seen = {"writes": 0, "status_after": 0}
+
+    def reply(line: bytes) -> list[bytes]:
+        frame = json.loads(line)
+        if frame.get("name") == "config.set":
+            seen["writes"] += 1
+        if frame.get("name") == "status" and seen["writes"]:
+            seen["status_after"] += 1
+        return inner(line)
+
+    async def body(app, pilot):
+        app._config_fetched = True
+        app._config = {"llm": {"providers": []}}
+        # The bare frame the wizard's last step sends; the picker is not under test.
+        ok, _why = await app._send_body(
+            "config", {"llm.providers": [
+                {"id": "openai", "base_url": "https://api.openai.com/v1",
+                 "model": "gpt", "api_key_ref": "nvs:llm_api_key"},
+            ]}
+        )
+        assert ok
+        for _ in range(60):
+            if seen["status_after"]:
+                break
+            await pilot.pause(0.02)
+        assert seen["writes"] == 1
+        assert seen["status_after"] == 1, "an applied write cost no status refetch"
+
+    await _run(reply, body)
+
+
+async def test_a_reconnect_refetches_because_hello_ack_never_reaches_the_sink():
+    """`hello_ack` is a reply type, so the session resolves it on the pending future
+    and returns before the sink. After `/sys reboot` nothing told the app the device
+    was back with a new `boot_id`, so the bar kept the dead run's uptime."""
+    inner = _device()
+    seen = {"status": 0, "hello_acks": 0}
+
+    def reply(line: bytes) -> list[bytes]:
+        frame = json.loads(line)
+        if frame.get("name") == "status":
+            seen["status"] += 1
+        return inner(line)
+
+    async def body(app, pilot):
+        before = seen["status"]
+        # The two transitions a reboot produces: the link drops, then reports
+        # connected again. Driven through the installed hook, which `_set_state`
+        # calls — the same path the real supervisor uses.
+        app.session._set_state(LinkState.DEGRADED)
+        app.session._set_state(LinkState.CONNECTED)
+        for _ in range(60):
+            if seen["status"] > before:
+                break
+            await pilot.pause(0.02)
+        assert seen["status"] > before, "a reconnect did not refetch status"
+
+    await _run(reply, body)
+
+
+async def test_a_reconnect_adopts_the_new_hello_ack_not_the_dead_runs():
+    """The session resolves `hello_ack` on the pending future, so it never reaches
+    the sink. After a reboot `_state` would keep the dead run's `capabilities`, and
+    `/mcp` renders its server list from exactly that — showing the pre-reboot tool
+    set. `_attempt` stores the ack before it sets `CONNECTED`, so the fresh one is
+    already in hand when the hook runs; the hook must adopt it.
+    """
+    async def body(app, pilot):
+        assert app._state.get("boot_id") == "b1"
+        # A new boot id, as a rebooted device reports.
+        reborn = Frame(type="hello_ack", id="d-99", ts=0,
+                       body={**ACK, "boot_id": "b2",
+                             "capabilities": {**ACK["capabilities"],
+                                              "tools": ["time.now"]}})
+        app.session._hello_ack = reborn
+        app.session._set_state(LinkState.DEGRADED)
+        app.session._set_state(LinkState.CONNECTED)
+        for _ in range(60):
+            if app._state.get("boot_id") == "b2":
+                break
+            await pilot.pause(0.02)
+        assert app._state.get("boot_id") == "b2", "kept the dead run's hello_ack"
+        assert app._state["capabilities"]["tools"] == ["time.now"]
+
+    await _run(_device(), body)
+
+
+async def test_a_failed_first_connect_still_enables_the_reconnect_refetch():
+    """The reconnect branch is gated on having *started*, not on having *connected*.
+    A first handshake the device refused leaves the app on a dead link; when the port
+    recovers, that transition is a recovery and must refetch, or every later reconnect
+    would look like the initial connect `_start` already asked for.
+    """
+    inner = _device()
+    seen = {"status": 0, "hello": 0}
+
+    def reply(line: bytes) -> list[bytes]:
+        frame = json.loads(line)
+        if frame.get("type") == "hello":
+            seen["hello"] += 1
+            if seen["hello"] == 1:
+                # `04` §3.1: no ack, one event, then silence.
+                return [json.dumps({"v": 1, "type": "event", "id": "d-1", "ts": 0,
+                                    "kind": "link.rejected",
+                                    "data": {"reason": "auth"}}).encode() + b"\n"]
+        if frame.get("name") == "status":
+            seen["status"] += 1
+        return inner(line)
+
+    session = Session(FakeTransport(on_write=reply), ack_timeout=1, ping_interval=99)
+    app = BridgeApp(session)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.4)
+        assert seen["hello"] == 1 and seen["status"] == 0, "first handshake was refused"
+        assert app._started, "a refused first connect still means started"
+        before = seen["status"]
+        # The port recovers, as the supervisor's retry does: the rejected handshake
+        # closed it (`_attempt`), so a recovery is a reopen plus a fresh handshake.
+        await app.session._transport.open()
+        app.session._hello_ack = Frame(type="hello_ack", id="d-9", ts=0, body=ACK)
+        app.session._set_state(LinkState.DEGRADED)
+        app.session._set_state(LinkState.CONNECTED)
+        for _ in range(60):
+            if seen["status"] > before:
+                break
+            await pilot.pause(0.02)
+        assert seen["status"] > before, "recovery after a refused start cost no refetch"
+        await session.close()
+
+
+async def test_the_first_connect_greets_once_and_asks_for_status_once():
+    """`connect()` raises the state hook to `CONNECTED` *before* it returns, so the
+    hook fires inside `_start`'s own await. Were the hook to treat that first handshake
+    as a recovery it would greet the reader twice and ask for status twice — which is
+    what a started-flag set *before* `connect()` produces. The count is the assertion:
+    "connected:" appearing at all is not the bug.
+    """
+    async def body(app, pilot):
+        await pilot.pause(0.2)
+        assert _text(app).count("connected: test-agent") == 1, _text(app)
+
+    await _run(_device(), body)

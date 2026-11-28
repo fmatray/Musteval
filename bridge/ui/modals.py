@@ -887,7 +887,9 @@ class ModelPicker(PromptBox[str | None]):
         self, event: OptionList.OptionSelected
     ) -> None:
         event.stop()
-        self.dismiss(str(event.option.id) if event.option.id is not None else None)
+        # `_names()` is `list[str]` and every option is built as `Option(name, id=name)`,
+        # so `option.id` is always a string; a None arm here could not fire.
+        self.dismiss(str(event.option.id))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
