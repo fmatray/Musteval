@@ -231,7 +231,7 @@ seconds rather than minutes. Cancellation is not a failure and is never retried.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `name` | string | yes | One of the thirty-six names in §4. |
+| `name` | string | yes | One of the thirty-seven names in §4. |
 | `args` | object | no | Command arguments; defaults to `{}`. |
 
 ```json
@@ -675,7 +675,7 @@ because a reply that lost a race with the timeout is late, not malformed.
 
 ## 4. Command catalog
 
-All thirty-six names, their arguments and their `result` shapes. Unknown names are
+All thirty-seven names, their arguments and their `result` shapes. Unknown names are
 `E_PROTOCOL`. Missing required arguments are `E_PROTOCOL`. Invalid values are
 `E_CONFIG`. All commands are refused with `E_BUSY` only where the table says so;
 reads are never refused.
@@ -693,6 +693,7 @@ reads are never refused.
 | `config.set` | `{path, value}` | `{path, applied, requires_reboot}` | `E_CONFIG`, `E_STORAGE` | yes |
 | `secret.set` | `{key, value}` | `{key, stored, length}` | `E_CONFIG`, `E_STORAGE` | yes |
 | `secret.delete` | `{key}` | `{key, deleted, unset}` | `E_CONFIG` (a key a config `_ref` still names), `E_STORAGE` | yes |
+| `secret.list` | `{}` | `{keys:[{key, length}]}` | `E_STORAGE` | yes |
 | `templates.list` | `{}` | `{"templates":["brief.md","daily.md"]}` | `E_STORAGE` | yes |
 | `template.get` | `{name}` | `{name, bytes, text}` | `E_STORAGE` (missing), `E_PROTOCOL` (bad name) | yes |
 | `geo.locate` | `{}` | `{lat, lon, accuracy_m, provider, age_s}` | `E_GEO`, `E_CONFIG` (geo disabled) | yes |
@@ -1741,6 +1742,38 @@ same call with `keep: 0`, between runs rather than inside one, and reports it on
 own `log` line (`02-firmware.md` §Request body). No `command.result` is emitted
 for it — nothing asked — so a bridge sees it in the Logs screen and in the next
 `context.budget`, not as a reply. `100` disables it.
+
+### 4.34 `secret.list`
+
+Names the keys in NVS namespace `secrets`, never their values. The counterpart to
+`secret.set` (§4.10) for a reader who cannot remember which credential it stored
+under which name — the same question `memory.list` answers for the `memory`
+namespace.
+
+```json
+{"v":1,"type":"command","id":"b-48","ts":1730572700,"name":"secret.list","args":{}}
+```
+
+```json
+{"v":1,"type":"command.result","id":"d-58","ts":1730572701,"reply_to":"b-48","name":"secret.list","ok":true,"result":{"keys":[{"key":"key_ollama_clou","length":57},{"key":"wifi_psk","length":40}]},"duration_ms":9}
+```
+
+| Field | Means |
+|---|---|
+| `keys` | One object per stored key, oldest first. An empty namespace is `[]`, not an error |
+| `key` | The key name, which `06-security.md` §7 allows in diagnostics |
+| `length` | The value's byte length. Enough to tell two credentials apart, useless to a reader without the device |
+
+**The values never leave the device, and this command does not read them.** It sizes
+each value through `store_nvs_get_str` into a buffer it then discards, so the only
+thing that crosses the link is the length. A key whose value cannot be read — removed
+between the iteration and the read — is skipped rather than reported at a length it
+does not have.
+
+**This is the one secret verb that is unambiguously safe for a model**, because a
+key name is not a credential: `secret.set` and `secret.delete` both mutate, while
+this only reports names. It is still not offered as a built-in tool; the bridge is
+the caller (`05-bridge.md` §8).
 
 ## 5. Error codes
 

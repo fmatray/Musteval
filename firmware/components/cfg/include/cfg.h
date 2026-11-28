@@ -97,6 +97,14 @@ esp_err_t cfg_validate_refs(json_doc_t *doc, char *why, size_t why_cap);
  * failure (`04-protocol.md` §4.31). ESP_ERR_INVALID_ARG for a key outside `04` §4.10's
  * grammar, the same test `cfg_store_secret` applies. */
 esp_err_t cfg_clear_secret(const char *key, bool *deleted);
+
+/* Enumerate key names and value lengths in the `secrets` namespace, oldest first:
+ * `04-protocol.md` §4.34's `secret.list`. `index` is a cursor — start at 0 and
+ * advance until ESP_ERR_NOT_FOUND. The value itself never leaves this function: it
+ * is read into a scratch buffer only to size it, so a caller cannot leak one by
+ * accident. `cfg` owns the namespace (`08-code-architecture.md` §3), so the store
+ * cursor is reached through this seam rather than from `main`. */
+esp_err_t cfg_secret_at(size_t index, char *out, size_t cap, size_t *len);
 typedef enum {
     CFG_TOKEN_OK = 0,
     CFG_TOKEN_REJECT

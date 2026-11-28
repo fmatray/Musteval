@@ -74,8 +74,8 @@ COMMANDS: tuple[CommandHelp, ...] = (
     ),
     CommandHelp(
         "secret",
-        "/secret set <key> | /secret delete <key>",
-        "store a secret, prompted and masked, or erase one",
+        "/secret list | /secret set <key> | /secret delete <key>",
+        "list secret names, store one (masked), or erase one",
         False,
     ),
     CommandHelp("templates", "/templates", "list prompt templates", False),
@@ -163,7 +163,7 @@ _SUBCOMMANDS: dict[str, tuple[str, ...]] = {
     "sandbox": ("list", "read", "mkdir", "move", "delete"),
     "tool": ("list", "enable", "disable"),
     "sys": ("status", "diag", "reload", "reboot", "reset-counter", "prompt"),
-    "secret": ("delete", "set"),
+    "secret": ("delete", "list", "set"),
     "ping": ("device", "router", "llm", "ntp"),
     "wifi": ("scan", "status", "connect", "disconnect", "reconnect", "list", "edit"),
     # `edit` is a UI verb, not a device op: it opens a modal, so it is offered in
@@ -211,6 +211,7 @@ SUBCOMMAND_HELP: dict[str, dict[str, str]] = {
         "disable": "keep a tool but hide it from the model",
     },
     "secret": {
+        "list": "list secret names and lengths; values never come back",
         "set": "store a secret, prompted and masked",
         "delete": "erase one secret; refuses one a config ref still names",
     },

@@ -56,6 +56,7 @@ Column meanings:
 | `/sandbox move <from> <to>` | `from`, `to` | `sandbox.move` | Renames or relocates |
 | `/sandbox read <path>` | `path` | `sandbox.read` | Prints one file; a file is written from the Files screen, never from chat |
 | `/secret delete <key>` | `key` | `secret.delete` | Erases one key; refused while a config `_ref` still names it |
+| `/secret list` | none | `secret.list` | Names and value lengths only; the value is never read out (`04-protocol.md` §4.34) |
 | `/secret set <key>` | `key` | `secret.set` | Value is prompted, masked, and never echoed |
 | `/sys diag` | `diag` | `status` | Opens the info modal on the diagnostic half of a fresh `status`, headed `Memory`, `Boot`, `Tools`, `LLM budget` |
 | `/sys prompt` | `prompt` | `config.get`, `template.get`, `fs.put` | Opens the persona file named by `agent.system_prompt` in the editor; `Ctrl+S` writes it back, and the next run reads it (`05-bridge.md` §7.6) |

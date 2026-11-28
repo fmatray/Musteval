@@ -1126,6 +1126,37 @@ static esp_err_t handle_secret_delete(const char *key, json_node_t *root,
     return ESP_OK;
 }
 
+/* `secret.list` (`04` §4.34). Names only: the value is sized into a scratch buffer
+ * and dropped, so nothing but the length crosses the link. A key whose value cannot
+ * be read — erased between the iteration and the read — is skipped rather than
+ * reported at a length it does not have. */
+static esp_err_t handle_secret_list(json_node_t *root, json_node_t *result,
+                                    const char **code, const char **message)
+{
+    json_node_t *keys = json_new_array(result, "keys");
+    if (keys == NULL) return ESP_ERR_NO_MEM;
+
+    char key[16];
+    for (size_t index = 0;; index++) {
+        size_t len = 0;
+        esp_err_t err = cfg_secret_at(index, key, sizeof key, &len);
+        if (err == ESP_ERR_NOT_FOUND) break;
+        if (err != ESP_OK) {
+            *code = "E_STORAGE";
+            *message = "secret keys not readable";
+            return err;
+        }
+        if (len == 0) continue;  /* erased between the iteration and the read */
+        json_node_t *entry = json_array_push_object(keys);
+        if (entry == NULL) return ESP_ERR_NO_MEM;
+        json_add_string(entry, "key", key);
+        json_add_int(entry, "length", (int64_t)len);
+    }
+    json_add_string(root, "name", "secret.list");
+    json_add_bool(root, "ok", true);
+    return ESP_OK;
+}
+
 /* §3.9 body: the one canonical status object, shared by the `status` command and
  * the unsolicited push so the two cannot drift. */
 static esp_err_t status_into(json_node_t *obj)
@@ -1639,6 +1670,13 @@ static void answer_command(const json_node_t *frame)
         json_node_t *result = json_add_object(root, "result");
         built = handle_secret_delete(json_string(json_get(args, "key")), root,
                                      result, &err_code, &err_message);
+        if (built != ESP_OK) {
+            emit_failure(name, reply_to, err_code, err_message);
+            json_free(body); return;
+        }
+    } else if (name && strcmp(name, "secret.list") == 0) {
+        json_node_t *result = json_add_object(root, "result");
+        built = handle_secret_list(root, result, &err_code, &err_message);
         if (built != ESP_OK) {
             emit_failure(name, reply_to, err_code, err_message);
             json_free(body); return;

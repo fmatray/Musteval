@@ -74,6 +74,13 @@ functions return `esp_err_t`.
   `ESP_ERR_NVS_NOT_FOUND`, not `ESP_ERR_NOT_FOUND`: `nvs_erase_key` reports its own
   code, and a handler that tests the generic one answers `E_STORAGE` to a second
   delete of the same key. `store.h` states which of the two each entry point uses.
+- `cfg_secret_at(index, buf, cap, &len)`: enumerate the `secrets` namespace oldest
+  first, returning one key name and its value length per call; `index` is a cursor
+  that ends at `ESP_ERR_NOT_FOUND`. `04` §4.34's `secret.list` is its only caller.
+  The value is read into a scratch buffer inside `cfg` purely to size it and never
+  returned, so no caller can put one on the wire. `cfg` owns the namespace
+  (`08-code-architecture.md` §3), so `main` reaches the store cursor through this
+  seam rather than calling `store_nvs_key_at` itself.
 - `cfg_ref_names_key(doc, key, where, cap)`: the walk behind `secret.delete`'s
   refusal. True when any `*_ref` member of `doc` is `nvs:<key>`, with `where` naming
   the member that holds it. It reads the same `*_ref` suffix rule `cfg_validate_refs`

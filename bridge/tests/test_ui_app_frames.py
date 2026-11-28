@@ -157,6 +157,43 @@ async def test_a_reset_on_a_healthy_boot_does_not_promise_a_safe_mode_lift():
     await _run(_device(), body)
 
 
+async def test_secret_list_shows_names_and_lengths_and_never_a_value():
+    """`04` §4.34: a listing is names and byte counts. The reply the device sends has
+    no value member at all, and the chat line must not invent one."""
+
+    async def body(app, pilot):
+        app._on_command_result(
+            Frame(type="command.result", id="d-9", ts=0,
+                  body=_result_body("secret.list", {"keys": [
+                      {"key": "key_ollama_clou", "length": 57},
+                      {"key": "wifi_psk", "length": 40},
+                  ]}))
+        )
+        await _await_chat(pilot, app, "wifi_psk (40 bytes)")
+        text = _text(app)
+        assert "key_ollama_clou (57 bytes)" in text
+        # The keys' order is the device's, oldest first.
+        assert text.index("key_ollama_clou") < text.index("wifi_psk")
+
+    await _run(_device(), body)
+
+
+async def test_an_empty_secret_list_says_so():
+    """`17` §10: an empty list is a sentence, not a blank block a reader has to
+    interpret."""
+
+    async def body(app, pilot):
+        app._on_command_result(
+            Frame(type="command.result", id="d-9", ts=0,
+                  body=_result_body("secret.list", {"keys": []}))
+        )
+        await _await_chat(pilot, app, "no secrets stored")
+        # Not the raw block: an empty list is a sentence, not `{"keys":[]}`.
+        assert '"keys"' not in _text(app)
+
+    await _run(_device(), body)
+
+
 async def test_a_secret_result_names_the_key_and_the_length_never_the_value():
     """`06` §A1: the reply carries a length, and the chat line says so."""
     body_frame = {"key": "wifi_psk", "length": 12}

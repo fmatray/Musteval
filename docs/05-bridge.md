@@ -834,6 +834,7 @@ alphabetical table, for looking a command up by name rather than by kind.
 | `/tasks delete <id>` | `command {name:"tasks.delete"}` | `id` | Confirms, then deletes |
 | `/config get <p>` | `command {name:"config.get"}` | `path` | Dumps config value |
 | `/config set <p> <v>`| `command {name:"config.set"}` | `path, value` | Updates config |
+| `/secret list` | `command {name:"secret.list"}` | none | Lists stored secret **names** and value lengths, never the values themselves (§8) |
 | `/secret set <k>` | `secret.set` | `key` | Prompts for value (masked) |
 | `/templates` | `command {name:"templates.list"}`| none | Lists prompt templates |
 | `/template <n>` | `command {name:"template.get"}` | `name` | Dumps template text |
@@ -1575,6 +1576,9 @@ way, so the reader still has the scrollback to try again from.
 The Bridge follows strict security rules to prevent secret leakage on the host:
 1. **Masked Input**: `/secret set <key>` opens a modal holding a single `password=True` field, so every character renders as `*`. The value is read only through `Screen.dismiss` on Enter; Esc or an empty value dismisses with `None`, and the command is never sent. The parser receives the value afterwards, so no secret is ever a constructor argument, an argument to a logged call, or a rendered line.
 2. **No Echo**: The Bridge never renders the `value` field of a `secret.set` result.
+   `/secret list` shows a name and a byte count per key and nothing else: the device
+   never reads a value out to answer it (`04` §4.34), so the bridge cannot print one
+   even by mistake. A name is not a credential; a length is not a value.
 3. **Log Redaction**: If the device sends a `log` message that accidentally contains a secret (should be prevented by firmware), the bridge cannot detect it; however, the Bridge MUST NOT log its own internal protocol frames to a file unless `--json` (debug) is enabled.
 
 ## 9. Error Surfacing

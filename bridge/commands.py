@@ -231,13 +231,17 @@ def parse(text: str, state: CommandState | None = None) -> list[Frame]:
             Frame(type="prompt", id=new_id("b"), ts=0, body={"text": state.last_prompt})
         ]
     if head == "secret":
+        if rest[:1] == ["list"]:
+            # `04` §4.34: names only, never values.
+            _exact(rest[1:], 0, "/secret list")
+            return [_command("secret.list")]
         if rest[:1] == ["delete"]:
             # `04` §4.31: erasure is its own verb, never a blank write. No value is
             # read, so this form needs nothing from the prompt.
             _exact(rest[1:], 1, "/secret delete <key>")
             return [_command("secret.delete", {"key": rest[1]})]
         if not rest or rest[0] != "set":
-            raise CommandError("usage: /secret set <key> | /secret delete <key>")
+            raise CommandError("usage: /secret list | /secret set <key> | /secret delete <key>")
         _exact(rest[1:], 1, "/secret set <key>")
         value = state.secret_value
         if not value:

@@ -79,16 +79,18 @@ def test_error_codes_are_the_frozen_sixteen():
     assert all(code.startswith("E_") for code in ERROR_CODES)
 
 
-def test_command_names_are_the_frozen_thirty_six():
+def test_command_names_are_the_frozen_thirty_seven():
     """The frozen set, with `context.block` and `context.compact` added by `04` §4.32
-    and §4.33 — the two commands the split `/context` box and `/compact` need."""
-    assert len(COMMAND_NAMES) == 36
+    and §4.33 — the two commands the split `/context` box and `/compact` need — and
+    `secret.list` added by §4.34."""
+    assert len(COMMAND_NAMES) == 37
     assert {
         "sandbox.list", "sandbox.read", "sandbox.delete", "sandbox.write",
         "sandbox.mkdir", "sandbox.move", "sys.reset_counter", "net.ping",
         "wifi.scan", "wifi.status", "wifi.connect", "wifi.disconnect",
         "wifi.reconnect", "todo.apply", "history.clear", "tools.list",
         "context.budget", "context.block", "context.compact", "secret.delete",
+        "secret.list",
     } <= COMMAND_NAMES
 
 

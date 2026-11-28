@@ -555,6 +555,25 @@ def test_secret_delete_separates_a_key_it_had_from_one_it_did_not(harness):
         }
 
 
+def test_secret_list_reports_the_keys_and_lengths_the_double_holds(harness):
+    """`04` §4.34: names and lengths only, oldest first, and the length agrees with
+    the `secret.set` reply the same run produced."""
+    for key, value in (("first", "abc"), ("second", "0123456789")):
+        harness.feed_frame(_frame("secret.set", {"key": key, "value": value}))
+        assert harness.one()["result"]["length"] == len(value)
+
+    harness.feed_frame(_frame("command", {"name": "secret.list", "args": {}}))
+    assert harness.one()["result"] == {"keys": [
+        {"key": "first", "length": 3},
+        {"key": "second", "length": 10},
+    ]}
+
+
+def test_secret_list_is_empty_before_anything_is_stored(harness):
+    harness.feed_frame(_frame("command", {"name": "secret.list", "args": {}}))
+    assert harness.one()["result"] == {"keys": []}
+
+
 def test_cancel_ends_a_live_run(harness):
     # The double answers a prompt in full, so it never has a run open on its
     # own; a live run is the state a real device is in mid-answer.

@@ -2152,6 +2152,20 @@ class BridgeApp(App):
             if result.get("safe_mode"):
                 self._chat().write("safe mode lifts on the next boot")
             return
+        if name == "secret.list":
+            # `04` §4.34: names and lengths only. A name is not a credential
+            # (`06-security.md` §7), and the value never left the device.
+            keys = result.get("keys") if isinstance(result, dict) else None
+            if not keys:
+                self._chat().write("no secrets stored")
+                return
+            for entry in keys:
+                if not isinstance(entry, dict):
+                    continue
+                self._chat().write(
+                    f"{entry.get('key')} ({entry.get('length')} bytes)"
+                )
+            return
         if name == "secret.set":
             # Never render the value; `05-bridge.md` §8.
             line = f"secret {result.get('key')} stored ({result.get('length')} bytes)"

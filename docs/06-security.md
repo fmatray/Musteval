@@ -308,7 +308,7 @@ reference (the literal `nvs:<key>` string) may be printed, logged, or returned.
 | `secret.set` request value | Link RX, NVS write | Not echoed, not logged, not included in the `command.result`; the result carries success/failure only |
 | Resolved header value (`nvs:<key>` from a declarative tool `http.headers`) | Outbound HTTP header only, inserted by the HTTP layer | Resolved after header assembly, so it never exists as a tool argument; redacted in `agent.tool`, `agent.tool_result` and `log`; covered by S12b and S15 |
 | Any secret value that reaches a log line | `/dev/ttyACM0`, the bridge's `logs` screen, any captured NDJSON | Scrubbed by `link_log_frame` against a RAM snapshot of the `secrets` namespace, filled at `cfg_load` and after every `secret.set`. The snapshot holds values only, never leaves RAM, and the scrub runs on the frame builder so no module can emit an unredacted line by forgetting to call it |
-| NVS key name | `E_CONFIG` diagnostics | Allowed (name only, e.g. `nvs:llm_api_key`), so the user can fix the reference |
+| NVS key name | `E_CONFIG` diagnostics, `secret.list` | Allowed (name only, e.g. `nvs:llm_api_key`), so the user can fix the reference |
 | `Authorization` header | HTTP client internals | Excluded from HTTP debug logging; header dumps are not enabled |
 | WiFi `password_ref` | `config.get` output | Same rule as any ref: ref only |
 | Tool arguments containing paths or URLs | `agent.tool` events | Emitted as-is; URLs are already allowlist-bounded, paths confined to `/workspace/` |

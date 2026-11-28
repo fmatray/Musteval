@@ -92,6 +92,8 @@ COMMAND_NAMES = frozenset(
         "secret.set",
         # `04-protocol.md` §4.31: erase one key; refuses a key a live `*_ref` names.
         "secret.delete",
+        # `04-protocol.md` §4.34: key names and value lengths, never a value.
+        "secret.list",
         "templates.list",
         "template.get",
         "geo.locate",

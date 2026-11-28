@@ -664,6 +664,24 @@ def test_the_ui_only_commands_still_parse_to_one_frame():
     assert parse("/providers")[0].body["name"] == "config.get"
 
 
+def test_secret_list_sends_the_command_and_takes_no_argument():
+    """`04` §4.34: listing is a `command`, not a frame of its own, and it reads no
+    value — so a state with no secret pending still parses."""
+    (frame,) = parse("/secret list", CommandState())
+    assert frame.type == "command"
+    assert frame.body == {"name": "secret.list", "args": {}}
+    with pytest.raises(CommandError):
+        parse("/secret list extra")
+
+
+def test_secret_with_no_verb_names_every_verb():
+    with pytest.raises(CommandError) as excinfo:
+        parse("/secret")
+    message = str(excinfo.value)
+    assert "/secret list" in message
+    assert "/secret set" in message and "/secret delete" in message
+
+
 def test_secret_delete_is_its_own_frame_and_reads_no_value():
     """`04` §4.31: erasure is a command, never a blank `secret.set`, so it needs no
     value from the prompt — a state with none still parses."""

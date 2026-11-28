@@ -149,6 +149,22 @@ esp_err_t cfg_clear_secret(const char *key, bool *deleted)
     return ESP_OK;
 }
 
+esp_err_t cfg_secret_at(size_t index, char *out, size_t cap, size_t *len)
+{
+    esp_err_t err = store_nvs_key_at(CFG_SECRETS_NAMESPACE, index, out, cap);
+    if (err != ESP_OK) return err;
+    /* The length is the one fact a reader cannot get from the name, and the value
+     * stays in this buffer: `04` §4.34 puts no value on the wire. A key erased
+     * between the iteration and this read reports `0`: `secret.set` refuses an empty
+     * value, so no real secret is zero bytes, and the caller skips the entry instead
+     * of failing the whole listing over a race. */
+    char value[CFG_SECRET_MAX];
+    *len = 0;
+    esp_err_t read = store_nvs_get_str(CFG_SECRETS_NAMESPACE, out, value,
+                                       sizeof value, len);
+    return (read == ESP_ERR_NVS_NOT_FOUND) ? ESP_OK : read;
+}
+
 esp_err_t cfg_resolve_secret(const char *ref, char *buf, size_t cap, size_t *len)
 {
     if (!cfg_ref_is_valid(ref)) return ESP_ERR_INVALID_ARG;
