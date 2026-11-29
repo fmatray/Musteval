@@ -324,6 +324,14 @@ esp_err_t link_emit_pong(const char *reply_to, int64_t ts);
  * task is board-only, so the host suite links `link.c` alone. */
 void link_close(void);
 
+/* `04` §6: `ping` is answered without the sink while the link is open and refused
+ * with `E_PROTOCOL` while the handshake is pending, so a rebooting device cannot
+ * look alive to a heartbeat. The callback returns true when the link is open;
+ * with none registered the answer is always `pong`, which only the host build sees,
+ * because the reader task is board-only. */
+typedef bool (*link_ping_gate_t)(void);
+void link_set_ping_gate(link_ping_gate_t fn);
+
 /* Route for every inbound frame. `link` does not know which module consumes it. */
 typedef struct {
     void (*on_frame)(const json_node_t *frame);

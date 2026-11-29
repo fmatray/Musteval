@@ -76,10 +76,14 @@ flowchart TD
 ### 4.2 Heartbeat & Recovery
 
 The bridge maintains the link using a ping-pong loop: it sends a `ping` frame
-periodically and expects a `pong` within 5 s.
+periodically and expects a `pong` within 5 s. Any answer that is not a `pong` is a
+missed keepalive, not a reply: a device that rebooted answers `ping` with
+`command.result E_PROTOCOL` while its handshake is pending (`04` §3.7), and treating
+that resolved frame as a live link left a rebooted device looking healthy forever.
 
 - **Degradation**: After 3 consecutive missed pongs, the TUI displays a `DEGRADED` banner.
-- **Reconnect**: If the port closes or 3 pongs fail, the bridge enters an exponential backoff retry loop: 1 s, 2 s, 4 s, 8 s, 15 s (max).
+- **Reconnect**: If the port closes or 4 pongs fail, the bridge enters an exponential backoff retry loop: 1 s, 2 s, 4 s, 8 s, 15 s (max). The retry is a fresh `hello`, so a device that rebooted into `LINK_WAIT` is re-handshaked rather than answered with `E_PROTOCOL` forever.
+- **In-flight requests**: when the reader ends with requests outstanding, they fail at once with `link lost: the device stopped answering` instead of waiting out their own timeout.
 - **Rejected**: A `link.rejected` close is not retried; see §4.1.
 
 ### 4.3 Headless Invocation
@@ -1588,7 +1592,7 @@ Protocol errors are surfaced based on their `retryable` flag:
 | Error | TUI Presentation | Action |
 |---|---|---|
 | `E_BUSY` | Yellow banner: "Agent Busy" | Wait for run to end |
-| `E_PROTOCOL` | Red banner: "Protocol Error" | Log frame to Logs screen, reconnect |
+| `E_PROTOCOL` | Red banner: "Protocol Error" | Log frame to Logs screen; recover per §4.2 |
 | `E_WIFI` / `E_LLM_UNAVAILABLE` | Yellow toast: "Network issue" | Show retry timer |
 | `E_CONFIG` | Red modal: "Invalid Config" | Direct user to fix `config.json` |
 | `E_INTERNAL` | Red banner: "Device Fault" | Suggest reboot |

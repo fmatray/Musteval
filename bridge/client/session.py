@@ -371,6 +371,10 @@ class Session:
         self._heartbeat = self._reader = None
         if self._state is LinkState.REJECTED:
             return
+        if not self._stopping:
+            # The reader died with requests still waiting: they have no answer
+            # coming, so they learn now instead of at their own timeout (`05` §4.2).
+            self._fail_pending(SessionError("link lost: the device stopped answering"))
         await self._transport.close()
 
     async def _ping_loop(self) -> None:
@@ -381,16 +385,22 @@ class Session:
             ping_id = new_id("b")
             future: asyncio.Future[Frame] = asyncio.get_running_loop().create_future()
             self._pending[ping_id] = future
+            reply: Frame | None = None
             try:
                 await self._send(Frame(type="ping", id=ping_id, ts=0, body={}))
-                await asyncio.wait_for(future, timeout=self._pong_timeout)
+                reply = await asyncio.wait_for(future, timeout=self._pong_timeout)
             except (asyncio.TimeoutError, SessionError):
+                pass
+            finally:
+                self._pending.pop(ping_id, None)
+                self._ping_sent.pop(ping_id, None)
+            if reply is None or reply.type != "pong":
+                # A refusal — a device still pending its handshake answers
+                # `E_PROTOCOL` with this ping's `reply_to` — is as much a missed
+                # keepalive as silence: counting it only as a resolved future
+                # left a rebooting device looking alive forever (`05` §4.2).
                 self._missed_pongs += 1
                 if self._missed_pongs >= 3:
                     self._set_state(LinkState.DEGRADED)
                 if self._missed_pongs >= 4:
-                    # The fourth miss starts backoff rather than a fourth ping.
                     return
-            finally:
-                self._pending.pop(ping_id, None)
-                self._ping_sent.pop(ping_id, None)

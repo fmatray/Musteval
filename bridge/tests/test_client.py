@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -729,3 +730,61 @@ async def test_the_loops_exit_without_touching_the_transport_once_stopping():
     await session._read_loop()
     await session._ping_loop()
     assert transport.written == []
+
+class _ReadFails(FakeTransport):
+    def __init__(self):
+        super().__init__(on_write=_agent(lambda _: []))
+        self.fail = asyncio.Event()
+
+    async def read_line(self):
+        if self.fail.is_set():
+            return None
+        return await super().read_line()
+
+
+async def test_a_request_in_flight_fails_when_the_reader_ends():
+    """`05-bridge.md` §4.2: a dead port answers nothing, so a waiting request
+    must not spend its whole budget waiting for a reply nobody can send.
+    """
+    transport = _ReadFails()
+    session = Session(transport, **{**FAST, "ack_timeout": 2.0, "ping_interval": 99})
+    await session.connect()
+    task = asyncio.create_task(
+        session.request(Frame(type="command", id=new_id("b"), ts=0, body={"name": "status", "args": {}}))
+    )
+    for _ in range(100):
+        if any(__import__("json").loads(l)["type"] == "command" for l in transport.written):
+            break
+        await asyncio.sleep(0.005)
+    started = time.monotonic()
+    transport.fail.set()
+    transport._lines.put_nowait(None)
+    with pytest.raises(SessionError, match="link lost"):
+        await task
+    assert time.monotonic() - started < 0.5
+    await session.close()
+
+
+async def test_a_device_that_refuses_the_keepalive_is_a_missed_pong():
+    """A device still pending its handshake answers `ping` with an `E_PROTOCOL`
+    `command.result`; a resolved future is not a live keepalive (`05` §4.2).
+    """
+    def handler(line):
+        frame = __import__("json").loads(line)
+        if frame["type"] == "hello":
+            return [_ack(frame["id"])]
+        if frame["type"] == "ping":
+            return [encode(Frame(type="command.result", id="d-9", ts=0,
+                                 body={"name": "ping", "ok": False, "error": {"code": "E_PROTOCOL", "message": "handshake required"}},
+                                 reply_to=frame["id"]))]
+        return []
+
+    states = []
+    session = Session(FakeTransport(on_write=handler),
+                      ping_interval=0.02, pong_timeout=0.02, ack_timeout=0.2, backoff=(9,))
+    session.install_state_hook(states.append)
+    await session.connect()
+    await asyncio.sleep(0.4)
+    assert LinkState.DEGRADED in states
+    assert states[-1] is LinkState.DOWN
+    await session.close()

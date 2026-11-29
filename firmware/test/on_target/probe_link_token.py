@@ -44,6 +44,27 @@ from bridge import __version__ as BRIDGE_VERSION  # noqa: E402
 NOISE = {"log", "status"}
 
 
+def _hello_fields(token: str | None) -> dict[str, object]:
+    """Standard `hello` members (`04-protocol.md` §3.1).
+
+    `token` is omitted entirely when it is `None` and sent when it is not — the two
+    directions are both rules, not defaults: a token sent to an unprovisioned device
+    and a missing one on a provisioned device are each a refusal. `client_version` is
+    the bridge's own version, not a placeholder: the field says what the peer is, and
+    a probe that reported `0.0.0` would be testing a client that never exists.
+    """
+    if token is not None and not 1 <= len(token) <= 64:
+        raise ValueError(f"token must be 1..64 chars, got {len(token)}")
+    fields: dict[str, object] = {
+        "client": "musteval-tui",
+        "client_version": BRIDGE_VERSION,
+        "protocol": 1,
+    }
+    if token is not None:
+        fields["token"] = token
+    return fields
+
+
 class Link:
     """One port open, one `hello` per open (§3.1)."""
 
@@ -51,13 +72,14 @@ class Link:
         self.ser = serial.Serial(port, 115200, timeout=0.2)
         self.n = 0
 
-    def reset(self) -> None:
-        """Hard reset over USB-Serial/JTAG, then let the app boot.
+    def reset(self, token: str | None = None) -> list[dict]:
+        """Hard reset over USB-Serial/JTAG, then liveness proof via handshake.
 
         `RTS` drives EN and `DTR` drives BOOT on this endpoint, so this is the
         sequence that reboots into the application rather than the ROM loader.
-        esptool is not used: it opens the port itself, and the reopen that follows
-        leaves the device in the state the loader left it.
+        The probe then sends the arm's `hello` repeatedly until the device
+        answers; a refusal closes the port (§3.1), so the frames that proved the
+        boot are the arm's own result and are returned to it.
         """
         self.ser.setDTR(False)
         self.ser.setRTS(True)
@@ -65,24 +87,39 @@ class Link:
         self.ser.setDTR(True)
         self.ser.setRTS(False)
         self.ser.reset_input_buffer()
-        self._await_boot()
+        return self._await_boot(token)
 
-    def _await_boot(self, deadline: float = 8.0) -> None:
+    def _await_boot(self, token: str | None = None, deadline: float = 15.0) -> list[dict]:
         """Block until the application answers, not until a fixed sleep elapses.
 
         A `hello` written before the task is up lands in the void and the drain
         then reports no frames, which reads exactly like an auth refusal but is a
-        boot race. `ping` is answered above the sink (`link_task.c`), so it is the
-        one frame that proves the reader is live without needing a handshake.
+        boot race. `ping` cannot be the probe: `04` §6 refuses it with `E_PROTOCOL`
+        until the handshake completes, so a freshly booted device never answers one.
+        `hello` is the frame that proves the reader is live in either state: an
+        unprovisioned device answers `hello_ack`, a provisioned one answers
+        `link.rejected`. Either proves `link_task` is reading.
         """
         end = time.monotonic() + deadline
         while (left := end - time.monotonic()) > 0:
-            fid = self.send("ping")
-            seen = self.drain(lambda f: f.get("type") == "pong"
-                              and f.get("reply_to") == fid, deadline=min(0.3, left))
-            if any(f.get("type") == "pong" for f in seen):
-                return
-        raise RuntimeError("the application never answered a ping after reset")
+            fid = self.send("hello", **_hello_fields(token))
+            seen = self.drain(
+                lambda f: (f.get("type") == "hello_ack" and f.get("reply_to") == fid)
+                or f.get("kind") == "link.rejected",
+                deadline=min(2.0, left)
+            )
+            if any(f.get("type") == "hello_ack" or f.get("kind") == "link.rejected" for f in seen):
+                return seen
+        raise RuntimeError("the application never answered a hello after reset")
+
+    def command(self, name: str, **args: object) -> list[dict]:
+        fid = self.send("command", name=name, args=args)
+        return self.drain(
+            lambda f: f.get("type") == "command.result" and f.get("reply_to") == fid
+        )
+
+    def close(self) -> None:
+        self.ser.close()
 
     def send(self, type_: str, **fields: object) -> str:
         self.n += 1
@@ -114,39 +151,6 @@ class Link:
                 break
         return out
 
-    def hello(self, token: str | None) -> list[dict]:
-        """One `hello`, exactly as §3.1 defines it.
-
-        `token` is omitted entirely when it is `None` and sent when it is not —
-        the two directions are both rules, not defaults: a token sent to an
-        unprovisioned device and a missing one on a provisioned device are each a
-        refusal. `client_version` is the bridge's own version, not a placeholder:
-        the field says what the peer is, and a probe that reported `0.0.0` would
-        be testing a client that never exists.
-        """
-        if token is not None and not 1 <= len(token) <= 64:
-            raise ValueError(f"token must be 1..64 chars, got {len(token)}")
-        fields: dict[str, object] = {
-            "client": "musteval-tui",
-            "client_version": BRIDGE_VERSION,
-            "protocol": 1,
-        }
-        if token is not None:
-            fields["token"] = token
-        fid = self.send("hello", **fields)
-        return self.drain(
-            lambda f: (f.get("type") == "hello_ack" and f.get("reply_to") == fid)
-            or f.get("kind") == "link.rejected"
-        )
-
-    def command(self, name: str, **args: object) -> list[dict]:
-        fid = self.send("command", name=name, args=args)
-        return self.drain(
-            lambda f: f.get("type") == "command.result" and f.get("reply_to") == fid
-        )
-
-    def close(self) -> None:
-        self.ser.close()
 
 
 def rejected(frames: list[dict]) -> bool:
@@ -166,8 +170,7 @@ def acked(frames: list[dict]) -> bool:
 def run_arm(label: str, port: str, token: str | None, want_ack: bool) -> bool:
     link = Link(port)
     try:
-        link.reset()
-        frames = link.hello(token)
+        frames = link.reset(token)
     finally:
         link.close()
     got_ack = acked(frames)
@@ -178,13 +181,11 @@ def run_arm(label: str, port: str, token: str | None, want_ack: bool) -> bool:
           f"rejected={got_rej} frames={seen}")
     return ok
 
-
 def run_command(label: str, port: str, token: str | None, name: str,
                 **args: object) -> bool:
     link = Link(port)
     try:
-        link.reset()
-        frames = link.hello(token)
+        frames = link.reset(token)
         if not acked(frames):
             print(f"FAIL  {label}: handshake refused, cannot run {name} "
                   f"(frames={frames})")

@@ -572,7 +572,15 @@ module hands it a JSON body built with the `store` helpers.
   detached subtree. The `link_hello_t` / `link_status_t` facts they serialise are
   filled by `app`.
 - `ping` is answered inside `link_task` and never reaches the sink, so the
-  keepalive costs no handler round-trip.
+  keepalive costs no handler round-trip. It is answered only while the handshake
+  is open (`link_set_ping_gate`); a pending handshake refuses it with `E_PROTOCOL`
+  (§1.2) like any other type, so a rebooting device does not look alive to a
+  heartbeat (`04-protocol.md` §3.7, §6).
+- `link_set_ping_gate(fn)`: how `app` tells the reader whether the handshake is
+  open (`04-protocol.md` §6). The reader answers `ping` with `pong` while `fn` is
+  absent or true and refuses it with `E_PROTOCOL` otherwise, so a device that
+  rebooted into `LINK_PENDING` stops answering the bridge heartbeat and the
+  bridge's missed-pong reconnects take over.
 - `link_close()`: close the port after a refused handshake (`04-protocol.md` §3.1).
   `link_task` stops framing inbound bytes, so `ping` stops being answered too — it is
   answered inside the task, above the sink, and a refusal that still answered it would

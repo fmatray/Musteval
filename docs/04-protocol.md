@@ -273,7 +273,9 @@ The `value` never appears device-to-bridge, in `log`, or in `config.get`.
 
 The device answers every `ping` within 1 s even while an agent run is in flight; the
 link task is separate from the agent task. A device that cannot answer within 5 s is
-considered wedged and the bridge reconnects.
+considered wedged and the bridge reconnects. `ping` is answered only while the link is
+handshake-complete: in `LINK_WAIT` it is refused with `E_PROTOCOL` like any other
+type (§6), so a rebooting device cannot answer a heartbeat.
 
 ### 3.8 `ack` (bridge → device)
 

@@ -49,6 +49,11 @@ typedef enum {
 
 static link_auth_t s_link_auth = LINK_PENDING;
 
+static bool link_is_open(void)
+{
+    return s_link_auth == LINK_OPEN;
+}
+
 static const char *frame_id(void)
 {
     static char s_id[16];
@@ -1965,9 +1970,10 @@ static void on_link_frame(const json_node_t *frame)
     const char *type = json_string(json_get(frame, "type"));
     if (type == NULL) return;
 
-    /* §6: only `hello` is answered before the handshake. `ping` never reaches this
-     * sink — `link_task.c` answers it — so it is not exempted here; after a refusal
-     * the task stops answering at all (`link_close`). */
+    /* §6: only `hello` is answered before the handshake. `ping` is
+     * answered or refused in `link_task.c` without the sink, so it is not
+     * exempted here; after a refusal the task stops answering at all
+     * (`link_close`). */
     if (strcmp(type, "hello") != 0 && s_link_auth != LINK_OPEN) {
         if (s_link_auth == LINK_PENDING) {
             /* §6: `E_PROTOCOL` for any type sent before `hello`. Named after the
@@ -2266,6 +2272,9 @@ void app_main(void)
     err = link_start();
     if (err == ESP_OK) {
         link_set_status_source(emit_periodic_status);
+        /* `04` §6: `link_task` answers `ping` itself, so it needs the auth state to
+         * refuse it while the handshake is pending; `app` owns that state. */
+        link_set_ping_gate(link_is_open);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "link: start failed: %s: the device is unreachable",

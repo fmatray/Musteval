@@ -32,6 +32,9 @@ static esp_err_t cdc_write(const char *buf, size_t len)
     return written == (int)len ? ESP_OK : ESP_FAIL;
 }
 
+static link_status_source_t s_status_source;
+static link_ping_gate_t s_ping_gate;
+
 static void read_line(const char *line, size_t len, link_line_status_t status)
 {
     /* `04` §3.1: a refused handshake "closes the port". Dropping inbound bytes is
@@ -64,10 +67,19 @@ static void read_line(const char *line, size_t len, link_line_status_t status)
 
     /* `ping` is answered here, not by the sink: §3.7 makes it live while a run is
      * in flight, and routing it through `app` would put a keepalive behind the
-     * agent. Direction is already validated by `link_frame_parse`. */
+     * agent. Direction is already validated by `link_frame_parse`.
+     *
+     * §6: while the handshake is pending it is refused like every other type, so a
+     * device that rebooted into `LINK_PENDING` cannot answer the bridge heartbeat. */
     if (type != NULL && strcmp(type, "ping") == 0) {
-        const char *id = json_string(json_get(root, "id"));
-        if (id != NULL) link_emit_pong(id, 0);
+        if (s_ping_gate != NULL && !s_ping_gate()) {
+            /* §1.2: the refusal echoes the ping's own `id`, which is what makes
+             * the bridge see a non-`pong` answer as a missed pong. */
+            link_refuse_line(line, len, "ping", "handshake required", 0);
+        } else {
+            const char *id = json_string(json_get(root, "id"));
+            if (id != NULL) link_emit_pong(id, 0);
+        }
     } else if (type != NULL) {
         /* `link_sink_get` is `link`'s own accessor, so the task reads the sink the
          * same way any other module would: registration stays in `link.c`. */
@@ -82,7 +94,6 @@ static void read_line(const char *line, size_t len, link_line_status_t status)
     json_free(frame);
 }
 
-static link_status_source_t s_status_source;
 static int64_t s_last_push_us;
 static void link_task(void *arg)
 {
@@ -173,6 +184,12 @@ esp_err_t link_start(void)
 void link_set_status_source(link_status_source_t fn)
 {
     s_status_source = fn;
+}
+
+/* `04` §6: `link` does not know the auth state, so the sink owner supplies it. */
+void link_set_ping_gate(link_ping_gate_t fn)
+{
+    s_ping_gate = fn;
 }
 
 /* `04` §3.9's post-handshake push is emitted by `app`, which cannot reach the
