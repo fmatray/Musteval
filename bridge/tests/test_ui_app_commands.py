@@ -292,13 +292,43 @@ async def test_a_cancelled_secret_sends_nothing():
     await _run(_device(), body)
 
 
-async def test_a_secret_without_a_key_names_the_usage():
-    """`05` §8.1: nothing to set is a usage error, not a modal asking for a value it
-    cannot file anywhere."""
+async def test_a_secret_without_a_verb_names_every_verb():
+    """`05` §8.1: a bare `/secret` is a usage error from `parse`, which owns the verb
+    list, not a modal asking for a value it cannot file anywhere."""
 
     async def body(app, pilot):
         app.submit("/secret")
-        await _await_chat(pilot, app, "usage: /secret set <key>")
+        await _await_chat(
+            pilot, app,
+            "usage: /secret list | /secret set <key> | /secret delete <key>",
+        )
+        assert not isinstance(app.screen, SecretPrompt)
+
+    await _run(_device(), body)
+
+
+async def test_secret_list_reaches_the_device_instead_of_the_modal():
+    """`04` §4.34: `list` reads no value, so the masked modal must not open for it —
+    it used to swallow every `/secret` verb and answer with `secret set`'s usage."""
+
+    async def body(app, pilot):
+        app.submit("/secret list")
+        await _until(pilot, lambda: any(
+            f.get("name") == "secret.list" for f in _frames(app)))
+        assert not isinstance(app.screen, SecretPrompt)
+        assert "usage:" not in _text(app)
+
+    await _run(_device(), body)
+
+
+async def test_secret_delete_reaches_the_device_instead_of_the_modal():
+    """`04` §4.31: erasure reads no value either, so it must not be answered with
+    `secret set`'s usage error."""
+
+    async def body(app, pilot):
+        app.submit("/secret delete wifi_psk")
+        await _until(pilot, lambda: any(
+            f.get("name") == "secret.delete" for f in _frames(app)))
         assert not isinstance(app.screen, SecretPrompt)
 
     await _run(_device(), body)

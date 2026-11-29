@@ -2342,10 +2342,12 @@ class BridgeApp(App):
             # `05` §7.8: add, log in or disconnect, over `llm.providers`.
             await self._providers()
             return
-        if head == "secret" and self._pending_secret is None:
-            # `05-bridge.md` §8.1: masked modal, Esc cancels without sending.
+        if head == "secret" and words[1:2] == ["set"] and self._pending_secret is None:
+            # `05-bridge.md` §8.1: masked modal, Esc cancels without sending. Only
+            # `set` raises one; `list` and `delete` read no value, so they fall
+            # through to `parse` and keep their own usage errors there.
             parts = text[1:].split()
-            if len(parts) < 3 or parts[1] != "set":
+            if len(parts) < 3:
                 self._chat().write("usage: /secret set <key>", kind="error")
                 return
             value = await self.push_screen_wait(SecretPrompt(parts[2]))

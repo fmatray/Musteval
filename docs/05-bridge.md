@@ -1574,7 +1574,7 @@ way, so the reader still has the scrollback to try again from.
 
 
 The Bridge follows strict security rules to prevent secret leakage on the host:
-1. **Masked Input**: `/secret set <key>` opens a modal holding a single `password=True` field, so every character renders as `*`. The value is read only through `Screen.dismiss` on Enter; Esc or an empty value dismisses with `None`, and the command is never sent. The parser receives the value afterwards, so no secret is ever a constructor argument, an argument to a logged call, or a rendered line.
+1. **Masked Input**: `/secret set <key>` opens a modal holding a single `password=True` field, so every character renders as `*`. The value is read only through `Screen.dismiss` on Enter; Esc or an empty value dismisses with `None`, and the command is never sent. The parser receives the value afterwards, so no secret is ever a constructor argument, an argument to a logged call, or a rendered line. Only the `set` verb raises that modal: `list` and `delete` read no value, so both reach `parse` and its usage error rather than being answered with `set`'s.
 2. **No Echo**: The Bridge never renders the `value` field of a `secret.set` result.
    `/secret list` shows a name and a byte count per key and nothing else: the device
    never reads a value out to answer it (`04` §4.34), so the bridge cannot print one
