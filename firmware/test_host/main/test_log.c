@@ -8,6 +8,8 @@
 #include "cfg.h"
 #include "link.h"
 
+#include "test_alloc.h"
+
 TEST_CASE("the configured level decides what is emitted", "[log]")
 {
     /* 03-config.md §device: none/error/warn/info/debug, default info. */
@@ -433,4 +435,27 @@ TEST_CASE("a secret too large to hold whole is refused, not truncated", "[log]")
                                             frame, sizeof(frame), &written));
     TEST_ASSERT_EQUAL_STRING("qqqq-and-a-tail-SENTINEL", msg);
     TEST_ASSERT_NOT_NULL(strstr(frame, "SENTINEL"));
+}
+
+/* --- allocation failure (`06-security.md` §7, `02-firmware.md` §link) --------
+ *
+ * A frame that cannot be built is a dropped log line, never a crash: this is the
+ * path every `ESP_LOG` on the device takes. */
+TEST_CASE("a log frame that cannot allocate is dropped, not crashed", "[log]")
+{
+    bool saw_no_mem = false;
+    for (int i = 0; i < 8; i++) {
+        char msg[64] = "provider said no";
+        char out[256];
+        size_t written = 0;
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        esp_err_t err = link_log_frame("llm", msg, sizeof msg, "warn", 0, 1,
+                                      out, sizeof out, &written);
+        hooks_reset(); /* before any assertion: they may longjmp */
+        TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_NO_MEM);
+        if (err == ESP_ERR_NO_MEM) saw_no_mem = true;
+    }
+    TEST_ASSERT_TRUE(saw_no_mem);
 }

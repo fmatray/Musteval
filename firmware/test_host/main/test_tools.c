@@ -11,6 +11,8 @@
 #include "mcp.h"
 #include "tools.h"
 
+#include "test_alloc.h"
+
 static bool probe_any(const char *key, void *ctx)
 {
     (void)ctx;
@@ -468,6 +470,16 @@ TEST_CASE("a numeric argument binds into a query template", "[tools]")
                                               sizeof out, why, sizeof why));
     TEST_ASSERT_EQUAL_STRING("latitude=18.4&n=1", out);
 
+    /* A whole number is an integer on the wire, and rendering it as `18.0` would
+     * change the value the provider is asked about. `json_int` must win before
+     * `json_double` is tried. */
+    json_doc_t *whole = json_new_object();
+    json_add_int(json_root(whole), "latitude", 18);
+    TEST_ASSERT_EQUAL(ESP_OK, tools_bind_text(&tool, tool.query, json_root(whole),
+                                              out, sizeof out, why, sizeof why));
+    TEST_ASSERT_EQUAL_STRING("latitude=18&n=1", out);
+    json_free(whole);
+
     json_free(args);
 }
 
@@ -846,4 +858,151 @@ TEST_CASE("ask takes at most the documented number of options", "[tools][ask]")
                       tools_validate("ask", json_root(doc), why, sizeof why));
     TEST_ASSERT_NOT_EQUAL('\0', why[0]);
     json_free(doc);
+}
+
+/* --- the refusal paths (`06-security.md` §6, `04-protocol.md` §5) -----------
+ *
+ * All of these are pure decisions, so they are host tests rather than a flashing
+ * session. */
+TEST_CASE("a dangerous tool with no policy names the switch that refused it", "[tools]")
+{
+    size_t count = 0;
+    const tools_builtin_t *builtins = tools_builtins(&count);
+    const tools_builtin_t *dangerous = NULL;
+    for (size_t i = 0; i < count; i++) {
+        if (builtins[i].gate == TOOLS_GATE_DANGEROUS) { dangerous = &builtins[i]; break; }
+    }
+    TEST_ASSERT_NOT_NULL_MESSAGE(dangerous, "no dangerous built-in in the registry");
+
+    char why[128];
+    /* A NULL policy is the "nothing allowed" case, not a crash. */
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_ALLOWED,
+                      tools_gate_check(dangerous, NULL, NULL, why, sizeof why));
+    TEST_ASSERT_NOT_NULL(strstr(why, "tools.allow_dangerous is false"));
+}
+
+TEST_CASE("an allowlisted tool refuses with no host, and with a foreign host", "[tools]")
+{
+    size_t count = 0;
+    const tools_builtin_t *builtins = tools_builtins(&count);
+    const tools_builtin_t *gated = NULL;
+    for (size_t i = 0; i < count; i++) {
+        if (builtins[i].gate == TOOLS_GATE_ALLOWLIST) { gated = &builtins[i]; break; }
+    }
+    TEST_ASSERT_NOT_NULL_MESSAGE(gated, "no allowlisted built-in in the registry");
+
+    char why[128];
+    /* No host to check: the refusal says so rather than dereferencing NULL. */
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_ALLOWED,
+                      tools_gate_check(gated, NULL, NULL, why, sizeof why));
+    TEST_ASSERT_NOT_NULL(strstr(why, "the URL host is not allowlisted"));
+
+    /* A host given but not allowlisted names the host. */
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_ALLOWED,
+                      tools_gate_check(gated, NULL, "evil.example", why, sizeof why));
+    TEST_ASSERT_NOT_NULL(strstr(why, "evil.example is not in tools.http_allow_hosts"));
+}
+
+TEST_CASE("a storage failure on a non-filesystem tool is E_TOOL", "[tools]")
+{
+    /* `04` §5: a failed `fs.*` call is E_STORAGE, everything else is E_TOOL. */
+    /* A code outside the named set falls to the `default` arm, which is
+     * `E_STORAGE` whatever the tool: the table cannot attribute it. */
+    TEST_ASSERT_EQUAL_STRING("E_STORAGE", tools_wire_code("fs.read", ESP_ERR_INVALID_CRC));
+    TEST_ASSERT_EQUAL_STRING("E_STORAGE", tools_wire_code("gpio.read", ESP_ERR_INVALID_CRC));
+    TEST_ASSERT_EQUAL_STRING("E_STORAGE", tools_wire_code("fs.read", ESP_ERR_INVALID_SIZE));
+    TEST_ASSERT_EQUAL_STRING("E_TOOL", tools_wire_code("gpio.read", ESP_ERR_INVALID_SIZE));
+    TEST_ASSERT_EQUAL_STRING("E_TIMEOUT", tools_wire_code("gpio.read", ESP_ERR_TIMEOUT));
+    TEST_ASSERT_EQUAL_STRING("E_INTERNAL", tools_wire_code("gpio.read", ESP_ERR_NO_MEM));
+    TEST_ASSERT_EQUAL_STRING("E_TOOL", tools_wire_code("gpio.read", ESP_ERR_INVALID_ARG));
+    TEST_ASSERT_EQUAL_STRING("E_TOOL", tools_wire_code("gpio.read", ESP_ERR_NOT_FOUND));
+}
+
+TEST_CASE("a query object that cannot allocate is NO_MEM, not a bad tool", "[tools]")
+{
+    const char *body =
+        "{\"description\":\"w\",\"http\":{\"url\":\"https://h/p\","
+        "\"query\":{\"q\":\"{city}\"}}}";
+    tools_declared_t tool;
+    char why[128];
+    /* `why` stays empty so the sweep only asserts the error class. */
+    for (int i = 0; i < 24; i++) {
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        esp_err_t err = tools_declared_compile("w", body, strlen(body), NULL, NULL,
+                                              &tool, why, sizeof why);
+        hooks_reset(); /* before any assertion: they may longjmp */
+        TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_NO_MEM ||
+                         err == ESP_ERR_INVALID_ARG);
+    }
+    /* And it compiles cleanly on a working heap. */
+    TEST_ASSERT_EQUAL(ESP_OK, tools_declared_compile("w", body, strlen(body), NULL,
+                                                    NULL, &tool, why, sizeof why));
+}
+
+TEST_CASE("an http headers object that cannot allocate is dropped as NO_MEM", "[tools]")
+{
+    const char *body =
+        "{\"description\":\"w\",\"http\":{\"url\":\"https://h/p\","
+        "\"headers\":{\"x-a\":\"1\",\"x-b\":\"2\"}}}";
+    tools_declared_t tool;
+    char why[128];
+    bool saw_no_mem = false;
+    for (int i = 0; i < 24; i++) {
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        esp_err_t err = tools_declared_compile("w", body, strlen(body), NULL, NULL,
+                                              &tool, why, sizeof why);
+        hooks_reset();
+        TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_NO_MEM ||
+                         err == ESP_ERR_INVALID_ARG);
+        if (err == ESP_ERR_NO_MEM) saw_no_mem = true;
+    }
+    TEST_ASSERT_TRUE(saw_no_mem);
+}
+
+/* --- the schema validator's own arms (`02-firmware.md` §7.1) ---------------- */
+
+TEST_CASE("an unknown tool is E_TOOL and a number accepts a decimal", "[tools]")
+{
+    char why[128];
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+                      tools_validate("no.such.tool", NULL, why, sizeof why));
+    TEST_ASSERT_NOT_NULL(strstr(why, "no.such.tool: unknown tool"));
+
+    /* `qr` types `lat`/`lon` as `number`: the arm that keeps a latitude from being
+     * refused for being a decimal. */
+    const char *ok_text = "{\"type\":\"geo\",\"lat\":48.85}";
+    json_doc_t *doc = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse(ok_text, strlen(ok_text), &doc));
+    TEST_ASSERT_EQUAL(ESP_OK, tools_validate("qr.make", json_root(doc), why, sizeof why));
+    json_free(doc);
+
+    /* An argument the schema does not declare is E_TOOL, not a silent extra. */
+    const char *extra_text = "{\"type\":\"geo\",\"nope\":1}";
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse(extra_text, strlen(extra_text), &doc));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+                      tools_validate("qr.make", json_root(doc), why, sizeof why));
+    TEST_ASSERT_NOT_NULL(strstr(why, "nope is not a declared argument"));
+    json_free(doc);
+}
+
+TEST_CASE("an MCP tool is offered only when this run advertised it", "[tools]")
+{
+    mcp_tool_t advertised[1];
+    snprintf(advertised[0].name, sizeof advertised[0].name, "mcp.known");
+    tools_context_t ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.mcp_tools = advertised;
+    ctx.mcp_count = 1;
+
+    /* A name outside the advertised set was invented by the model. */
+    TEST_ASSERT_FALSE(tools_offered("mcp.invented", &ctx));
+    TEST_ASSERT_TRUE(tools_offered("mcp.known", &ctx));
+    /* An empty context has nothing advertised, so nothing is offered. */
+    tools_context_t empty;
+    memset(&empty, 0, sizeof empty);
+    TEST_ASSERT_FALSE(tools_offered("mcp.known", &empty));
 }

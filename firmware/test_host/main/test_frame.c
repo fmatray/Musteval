@@ -4,6 +4,7 @@
  * memory (`AGENTS.md` non-regression rule 3). */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "unity.h"
@@ -44,6 +45,38 @@ TEST_CASE("a complete frame parses", "[link]")
     TEST_ASSERT_NULL(bad);
     TEST_ASSERT_NOT_NULL(doc);
     json_free(doc);
+}
+
+TEST_CASE("an empty or oversize line is refused before any parse", "[link]")
+{
+    /* `04-protocol.md` §1.2: a line is 1..`LINK_RX_MAX` bytes. Both limits are
+     * refused at the boundary, and the refusal names the line, not a JSON member:
+     * an over-long line must never reach the parser, where it would consume the
+     * reader's buffer for nothing. */
+    json_doc_t *doc = NULL;
+    const char *bad = NULL;
+
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE, link_frame_parse("", 0, &doc, &bad));
+    TEST_ASSERT_EQUAL_STRING("line", bad);
+    TEST_ASSERT_NULL(doc);
+
+    char *big = malloc(LINK_RX_MAX + 1);
+    TEST_ASSERT_NOT_NULL(big);
+    memset(big, ' ', LINK_RX_MAX);
+    big[LINK_RX_MAX] = '\0';
+
+    bad = NULL;
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE,
+                      link_frame_parse(big, LINK_RX_MAX, &doc, &bad));
+    TEST_ASSERT_EQUAL_STRING("line", bad);
+    TEST_ASSERT_NULL(doc);
+    /* One byte under the cap is *not* refused for size: it reaches the parser and
+     * fails as JSON instead, which is what makes the boundary the tested thing. */
+    bad = NULL;
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+                      link_frame_parse(big, LINK_RX_MAX - 1, &doc, &bad));
+    TEST_ASSERT_NOT_EQUAL(0, strcmp("line", bad == NULL ? "" : bad));
+    free(big);
 }
 
 TEST_CASE("reply_to is optional but must be a legal id when present", "[link]")

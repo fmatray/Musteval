@@ -8,6 +8,8 @@
 
 #include "link.h"
 
+#include "test_alloc.h"
+
 static size_t feed(const char *bytes, size_t len, link_line_status_t *status)
 {
     static link_reader_t reader;
@@ -138,6 +140,40 @@ TEST_CASE("an envelope id outside the frozen charset is refused", "[link]")
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
                       link_envelope_wrap(NULL, "event", "d 1", 0, NULL, out,
                                          sizeof out, &written));
+}
+
+TEST_CASE("an envelope that exceeds the transmit cap is refused, not truncated", "[link]")
+{
+    /* `04-protocol.md` §1.2: a line is at most `LINK_TX_MAX`, and a refused frame
+     * must leave `out` untouched so a caller cannot send half a line and
+     * desynchronise the reader (§1.1). Two ways to overflow it: a body that only
+     * fits alone, and an `out_cap` smaller than the envelope. */
+    char *big = malloc(LINK_TX_MAX + 64);
+    TEST_ASSERT_NOT_NULL(big);
+    memset(big, 'a', LINK_TX_MAX + 63);
+    big[LINK_TX_MAX + 63] = '\0';
+
+    json_doc_t *doc = json_new_object();
+    TEST_ASSERT_NOT_NULL(doc);
+    /* A body just under the cap: `json_emit` writes it, then the envelope members
+     * push the wrapped line past `LINK_TX_MAX`, which is the arm being tested. */
+    TEST_ASSERT_TRUE(json_add_string(json_root(doc), "d", big + 64));
+
+    char out[LINK_TX_MAX];
+    out[0] = 'K';
+    size_t written = 12345;
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE,
+                      link_envelope_wrap(doc, "event", "d-1", 0, NULL, out,
+                                         sizeof out, &written));
+    TEST_ASSERT_EQUAL_CHAR('K', out[0]);   /* untouched on failure */
+    TEST_ASSERT_EQUAL_size_t(12345, written);
+
+    /* The other arm: a body that fits, but `out_cap` is one byte too small. */
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE,
+                      link_envelope_wrap(NULL, "event", "d-1", 0, NULL, out, 8,
+                                         &written));
+    json_free(doc);
+    free(big);
 }
 
 TEST_CASE("device ids are allocated per boot and never reused", "[link]")
@@ -782,4 +818,38 @@ TEST_CASE("status reports one mcp row per configured server", "[link]")
     TEST_ASSERT_FALSE(enabled);
     TEST_ASSERT_EQUAL_STRING("idle", json_string(json_get(office, "state")));
     json_free(doc);
+}
+
+/* --- allocation failure in the refusal builders (`02-firmware.md` §link) ----
+ *
+ * `link_refuse_line` is the device's answer to anything it will not run, so it is
+ * the one path that must never crash: a NULL from `json_add_*` is a dropped reply,
+ * not a fault. The failing index is swept rather than predicted, because which
+ * allocation lands on which builder is cJSON's business. */
+static bool refuse_survives_alloc_failure(const char *line, const char *name)
+{
+    bool saw_no_mem = false;
+    for (int i = 0; i < 12; i++) {
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        esp_err_t err = link_refuse_line(line, strlen(line), name, "why", 1000);
+        hooks_reset(); /* before any assertion: they may longjmp */
+        TEST_ASSERT_TRUE(err == ESP_OK || err == ESP_ERR_NO_MEM);
+        if (err == ESP_ERR_NO_MEM) saw_no_mem = true;
+    }
+    return saw_no_mem;
+}
+
+TEST_CASE("a refusal that cannot build its error object reports NO_MEM", "[link]")
+{
+    const char *with_id = "{\"type\":\"command\",\"id\":\"b-1\",\"body\":{}}";
+    TEST_ASSERT_TRUE(refuse_survives_alloc_failure(with_id, "status"));
+}
+
+TEST_CASE("a refusal with no recoverable id reports NO_MEM when starved", "[link]")
+{
+    /* No `id` in the line, so this arm builds the `protocol.error` event. */
+    const char *no_id = "{\"type\":\"command\",\"body\":{}}";
+    TEST_ASSERT_TRUE(refuse_survives_alloc_failure(no_id, NULL));
 }

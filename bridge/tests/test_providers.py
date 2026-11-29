@@ -686,6 +686,14 @@ def test_a_model_that_cannot_think_publishes_no_values():
     assert providers.parse_show(b'{"thinking": {"values": "low"}}') == ()
 
 
+def test_a_ladder_entry_that_is_not_a_level_is_skipped_not_named():
+    """A provider that publishes `null` or an object in `values` is offering
+    something the picker cannot send. Dropping just that entry keeps the real
+    levels beside it; naming it would put an unsendable choice in the picker."""
+    payload = json.dumps({"thinking": {"values": [None, {}, "low", True, False]}}).encode()
+    assert providers.parse_show(payload) == ("none", "low", "high")
+
+
 def test_an_unreadable_show_reply_is_empty_not_a_crash():
     """A provider that answers an HTML error page must leave the caller on its
     fallback, not take the app down mid-command (`05` §7.1)."""

@@ -76,13 +76,21 @@ flowchart TD
 ### 4.2 Heartbeat & Recovery
 
 The bridge maintains the link using a ping-pong loop: it sends a `ping` frame
-periodically and expects a `pong` within 5 s. Any answer that is not a `pong` is a
-missed keepalive, not a reply: a device that rebooted answers `ping` with
-`command.result E_PROTOCOL` while its handshake is pending (`04` §3.7), and treating
-that resolved frame as a live link left a rebooted device looking healthy forever.
+periodically and expects a `pong` within 5 s.
 
-- **Degradation**: After 3 consecutive missed pongs, the TUI displays a `DEGRADED` banner.
-- **Reconnect**: If the port closes or 4 pongs fail, the bridge enters an exponential backoff retry loop: 1 s, 2 s, 4 s, 8 s, 15 s (max). The retry is a fresh `hello`, so a device that rebooted into `LINK_WAIT` is re-handshaked rather than answered with `E_PROTOCOL` forever.
+- **Refusal is link loss, at once**: a device in `LINK_WAIT` refuses *every*
+  command — `ping` and `config.get` alike — with `command.result` `E_PROTOCOL`
+  (`04` §6). That refusal is the handshake's state, not the handler's, so the
+  bridge treats it as the link already being lost: the reader ends, the
+  outstanding request fails as `link lost`, and the retry loop runs a fresh
+  `hello`. Waiting for the silence ladder below instead cost up to 40 s of
+  refusals at the defaults (10 s interval × 4 misses), which is what a reader
+  saw as `/config` answering `E_PROTOCOL handshake required` after a reboot.
+  The refusal still reaches the Logs screen, where §9 files an `E_PROTOCOL`.
+- **Degradation**: After 3 consecutive missed pongs — a `pong` that never comes —
+  the TUI displays a `DEGRADED` banner. A refusal does not enter this state: the
+  device answered.
+- **Reconnect**: If the port closes, a command is refused, or 4 pongs fail, the bridge enters an exponential backoff retry loop: 1 s, 2 s, 4 s, 8 s, 15 s (max). The retry is a fresh `hello`, so a device that rebooted into `LINK_WAIT` is re-handshaked rather than answered with `E_PROTOCOL` forever.
 - **In-flight requests**: when the reader ends with requests outstanding, they fail at once with `link lost: the device stopped answering` instead of waiting out their own timeout.
 - **Rejected**: A `link.rejected` close is not retried; see §4.1.
 

@@ -29,7 +29,7 @@ This document defines the working rules for AI agents contributing to the Mustev
 - **Every rule gets a test at the cheapest layer that can fail it.** A rule broken by a pure function gets a unit test; a rule that needs a board gets an on-target test. Do not pay for hardware to check a string.
 - **Assert behaviour, not wiring.** A test that a function was called, that a mock echoed its input, or that a file contains a line is not a test. Assert the observable result.
 - **Deterministic.** No network, no wall clock in assertions, no `sleep` where a constructor timeout will do. A flaky test is a broken test: it is fixed or deleted, never retried.
-- **Doubles are named and few.** `FakeTransport` for the link, `bridge/tools/test_agent.py` (`docs/10-test-agent.md`) for the wire end to end, `llm` and `geo` stubs for firmware. A new double needs a reason the existing ones cannot serve.
+- **Doubles are named and few.** `FakeTransport` for the link, `bridge/tools/test_agent.py` (`docs/10-test-agent.md`) for the wire end to end, `llm` and `geo` stubs for firmware, and `firmware/test_host/main/test_alloc.h` for a `malloc` that returns NULL. The last one injects through `cJSON_InitHooks`, the hook cJSON already publishes, so the heap-failure arms of every JSON builder are reachable on the host without a seam in production code. A new double needs a reason the existing ones cannot serve.
 
 ## Test Strategy
 

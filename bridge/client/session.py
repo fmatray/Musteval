@@ -235,6 +235,32 @@ class Session:
         self._pending.clear()
 
     def _deliver(self, frame: Frame) -> None:
+        # `05` §4.2 and `04` §6: a device in `LINK_WAIT` refuses *every* type with
+        # `E_PROTOCOL`, and it names that refusal after the outgoing **frame type**
+        # (`emit_failure(type, …)`), where a handler's refusal names the **command**
+        # (`name: "config.get"`). That is the discriminator: it covers `ping` and
+        # `/config` alike, and it leaves a real handler `E_PROTOCOL` — an unknown
+        # command on a healthy link — alone, which keying on the code alone would
+        # not have.
+        #
+        # The refusal is not resolved onto the request: `05` §4.2 already names the
+        # right outcome for a request whose device cannot answer, and it is `link
+        # lost`, not a protocol error the reader has to decode. Killing the reader
+        # is the cheapest detector — `_run_until_lost` then fails the request and
+        # `_supervise` re-handshakes instead of waiting out four keepalives.
+        error = frame.body.get("error")
+        name = frame.body.get("name")
+        if (
+            frame.type == "command.result"
+            and frame.reply_to is not None
+            and frame.reply_to in self._pending
+            and isinstance(error, dict)
+            and error.get("code") == "E_PROTOCOL"
+            and isinstance(name, str)
+            and name in BRIDGE_TO_DEVICE
+        ):
+            self._stop_reader_now()
+            return
         if frame.reply_to is not None and frame.type in _REPLY_TYPES:
             future = self._pending.get(frame.reply_to)
             if future is not None and not future.done():
@@ -329,6 +355,16 @@ class Session:
         except (asyncio.CancelledError, Exception):
             pass
 
+    def _stop_reader_now(self) -> None:
+        """Kill the reader from inside it: `_run_until_lost` sees it end and
+        takes the same path a dropped port does. No `await` — the caller is
+        `_read_loop`, and the reader ends on the next `read_line`.
+
+        No `None` guard: the only caller is `_read_loop`, which *is* the task in
+        `self._reader`, and that attribute is cleared only after this task
+        finishes. A guard here could never fire."""
+        self._reader.cancel()
+
     async def _read_loop(self) -> None:
         while not self._stopping:
             try:
@@ -371,10 +407,11 @@ class Session:
         self._heartbeat = self._reader = None
         if self._state is LinkState.REJECTED:
             return
-        if not self._stopping:
-            # The reader died with requests still waiting: they have no answer
-            # coming, so they learn now instead of at their own timeout (`05` §4.2).
-            self._fail_pending(SessionError("link lost: the device stopped answering"))
+        # No `_stopping` guard: `close()` sets that flag and then cancels the
+        # supervisor, and the cancellation lands inside the `asyncio.wait` above,
+        # so this code is unreachable once `_stopping` is true. Reaching here
+        # always means the reader died on its own (`05` §4.2).
+        self._fail_pending(SessionError("link lost: the device stopped answering"))
         await self._transport.close()
 
     async def _ping_loop(self) -> None:

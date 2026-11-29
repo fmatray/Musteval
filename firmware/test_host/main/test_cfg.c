@@ -1000,28 +1000,6 @@ TEST_CASE("link token verdict Arms", "[cfg]")
     TEST_ASSERT_FALSE(cfg_link_token_matches(NULL, "secret"));
     TEST_ASSERT_FALSE(cfg_link_token_matches("", "secret"));
 
-
-void test_cfg_link_token_bounded(void)
-{
-    TEST_ASSERT_TRUE(cfg_link_token_bounded(NULL));
-    TEST_ASSERT_TRUE(cfg_link_token_bounded("a"));
-    TEST_ASSERT_TRUE(cfg_link_token_bounded("a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a"));
-    TEST_ASSERT_FALSE(cfg_link_token_bounded(""));
-    TEST_ASSERT_FALSE(cfg_link_token_bounded("a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a" "a" "a" "a" "a" "a" "a" "a" "a" "a"
-                                          "a"));
-}
     /* 3: some provisioned, none sent -> REJECT */
     TEST_ASSERT_FALSE(cfg_link_token_matches("secret", NULL));
     TEST_ASSERT_FALSE(cfg_link_token_matches("secret", ""));
@@ -1031,5 +1009,20 @@ void test_cfg_link_token_bounded(void)
 
     /* 5: some provisioned, mismatched sent -> REJECT */
     TEST_ASSERT_FALSE(cfg_link_token_matches("secret", "wrong"));
+}
+
+TEST_CASE("a link token is 1 to 64 bytes", "[cfg]")
+{
+    /* `04-protocol.md` §3.1: a token outside that range cannot be sent in a
+     * `hello`, so it is refused where it is read rather than at every handshake.
+     * Absent is "not set", so NULL is allowed. */
+    TEST_ASSERT_TRUE(cfg_link_token_bounded(NULL));
+    TEST_ASSERT_TRUE(cfg_link_token_bounded("a"));
+    TEST_ASSERT_TRUE(cfg_link_token_bounded("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                                            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    TEST_ASSERT_FALSE(cfg_link_token_bounded(""));
+    TEST_ASSERT_FALSE(cfg_link_token_bounded("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                                             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                                             "a"));
 }
 

@@ -311,6 +311,42 @@ async def _await_screen(pilot, app, kind) -> None:
     raise AssertionError(f"{kind.__name__} never opened; screen is {app.screen!r}")
 
 
+async def test_secret_list_names_every_entry_and_skips_a_malformed_one():
+    """`04` §4.34: names and lengths only. An entry that is not an object is a
+    malformed reply, so it is skipped rather than rendered as `None (None bytes)`."""
+    overrides = {
+        "secret.list": {"keys": [{"key": "wifi_home", "length": 12},
+                                 "not-an-entry",
+                                 {"key": "llm_key", "length": 48}]},
+    }
+
+    async def body(app, pilot):
+        app.submit("/secret list")
+        await _await_chat(pilot, app, "llm_key (48 bytes)")
+        text = _text(app)
+        assert "wifi_home (12 bytes)" in text
+        assert "not-an-entry" not in text
+        assert "None" not in text
+
+    await _run(_device(overrides), body)
+
+
+async def test_secret_set_without_a_key_or_value_is_a_usage_error():
+    """`05` §8.1: the masked prompt is raised only for a complete gesture, so
+    `/secret set` and `/secret set key` never open a modal that cannot be sent."""
+    async def body(app, pilot):
+        app.submit("/secret set")
+        await _await_chat(pilot, app, "usage: /secret set <key>")
+        app.submit("/secret set onlykey")
+        await _await_chat(pilot, app, "usage: /secret set <key>")
+        # Nothing was sent, and no modal opened.
+        assert not app._pending_secret
+        assert not any(b'"type":"secret.set"' in f
+                       for f in app.session._transport.written)  # type: ignore[attr-defined]
+
+    await _run(_device(), body)
+
+
 # --- local commands (`05` §7) -----------------------------------------------
 
 

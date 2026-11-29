@@ -8,6 +8,8 @@
 
 #include "store.h"
 
+#include "test_alloc.h"
+
 static const char *emit(const char *src)
 {
     static char buf[512];
@@ -154,6 +156,35 @@ TEST_CASE("path containment compares whole segments", "[store]")
     TEST_ASSERT_FALSE(store_path_is_under("/workspace/a", "/workspace"));
     TEST_ASSERT_FALSE(store_path_is_under(NULL, "/workspace/a"));
     TEST_ASSERT_FALSE(store_path_is_under("/workspace/a", NULL));
+}
+
+/* `02-firmware.md` §store: a value that overflows the caller's buffer is refused,
+ * not truncated, and the buffer is emptied so a caller cannot read a half-written
+ * object as a complete one. Writing into the caller's memory with a cap one byte
+ * short is the reachable case: `sink_t` fills it, then `put` reports the overflow. */
+TEST_CASE("emit into a too-small buffer is refused and leaves no partial text", "[store]")
+{
+    json_doc_t *doc = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse("{\"a\":1,\"b\":2}", 13, &doc));
+
+    char buf[12];
+    memset(buf, 'K', sizeof buf);
+    size_t written = 99;
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE,
+                      json_emit(doc, buf, 11, &written));
+    TEST_ASSERT_EQUAL_CHAR('\0', buf[0]);   /* emptied, not left half-written */
+    TEST_ASSERT_EQUAL_size_t(0, written);    /* and no length to read */
+    json_free(doc);
+
+    /* `cap` counts content bytes only: the NUL lands at index `cap` (`store.h`).
+     * So the exact content length fits, and one byte less is the refusal. */
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse("{\"a\":1}", 7, &doc));
+    char exact[8];
+    TEST_ASSERT_EQUAL(ESP_OK, json_emit(doc, exact, 7, &written));
+    TEST_ASSERT_EQUAL_STRING("{\"a\":1}", exact);
+    TEST_ASSERT_EQUAL_size_t(7, written);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE, json_emit(doc, exact, 6, &written));
+    json_free(doc);
 }
 
 static const char *emit_doc(json_doc_t *doc)
@@ -322,4 +353,111 @@ TEST_CASE("nvs key verdict names every first-boot state", "[store]")
                       store_nvs_key_verdict(STORE_NVS_READ_ERROR, true));
     TEST_ASSERT_EQUAL(STORE_NVS_KEY_CORRUPT,
                       store_nvs_key_verdict(STORE_NVS_READ_ERROR, false));
+}
+
+/* --- allocation failure: hooks live in `test_alloc.h` ---------------------- */
+
+/* cJSON's own allocation order is its business, not this suite's: count it. */
+static int count_allocs_for_parse(const char *json)
+{
+    hooks_reset();
+    hooks_install();
+    s_allocs = 0;
+    json_doc_t *doc = NULL;
+    if (json_parse(json, strlen(json), &doc) == ESP_OK) json_free(doc);
+    int n = s_allocs;
+    hooks_reset();
+    return n;
+}
+
+TEST_CASE("no single cJSON allocation failure during a parse crashes", "[store]")
+{
+    const char *src = "{\"a\":{\"b\":[1,2]}}";
+    int allocs = count_allocs_for_parse(src);
+    TEST_ASSERT_GREATER_THAN_INT(0, allocs);
+
+    /* cJSON's allocation order is its business, so sweep every index instead of
+     * predicting which one matters. cJSON folds its own allocation failure into
+     * a parse error, so the refusal surfaces as INVALID_ARG; what this asserts is
+     * that no index produces a crash or a non-NULL out-parameter.
+     *
+     * The `json_doc` wrapper itself is plain `malloc`, not `cJSON_malloc`, so its
+     * NO_MEM arm (store_json.c:175) is out of this hook's reach by construction. */
+    for (int i = 0; i < allocs; i++) {
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        json_doc_t *doc = NULL;
+        esp_err_t err = json_parse(src, strlen(src), &doc);
+        hooks_reset(); /* before any assertion: they may longjmp */
+        TEST_ASSERT_NULL(doc);
+        TEST_ASSERT_TRUE(err == ESP_ERR_NO_MEM || err == ESP_ERR_INVALID_ARG);
+    }
+
+    /* And the text parses once the heap recovers. */
+    json_doc_t *doc = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse(src, strlen(src), &doc));
+    TEST_ASSERT_NOT_NULL(doc);
+    json_free(doc);
+}
+
+TEST_CASE("a builder that cannot allocate is NULL, and its member add fails", "[store]")
+{
+    hooks_install();
+    s_fail_all = true;
+    json_doc_t *starved = json_new_object();
+    hooks_reset();
+    TEST_ASSERT_NULL(starved);
+
+    json_doc_t *doc = json_new_object();
+    TEST_ASSERT_NOT_NULL(doc);
+    /* A value node that cannot be created is reported, never left as a
+     * half-added member holding a NULL. */
+    hooks_install();
+    s_fail_all = true;
+    bool added_string = json_add_string(json_root(doc), "k", "v");
+    bool added_int = json_add_int(json_root(doc), "n", 1);
+    bool added_bool = json_add_bool(json_root(doc), "b", true);
+    json_node_t *added_obj = json_add_object(json_root(doc), "o");
+    json_node_t *added_arr = json_new_array(json_root(doc), "a");
+    hooks_reset();
+
+    TEST_ASSERT_FALSE(added_string);
+    TEST_ASSERT_FALSE(added_int);
+    TEST_ASSERT_FALSE(added_bool);
+    TEST_ASSERT_NULL(added_obj);
+    TEST_ASSERT_NULL(added_arr);
+
+    /* The document is unchanged by every refused add (`store.h`). */
+    char buf[32];
+    size_t written = 0;
+    TEST_ASSERT_EQUAL(ESP_OK, json_emit(doc, buf, sizeof buf, &written));
+    TEST_ASSERT_EQUAL_STRING("{}", buf);
+    json_free(doc);
+}
+
+TEST_CASE("no single allocation failure during a duplicate crashes", "[store]")
+{
+    json_doc_t *doc = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, json_parse("{\"a\":{\"b\":1}}", 13, &doc));
+
+    hooks_reset();
+    hooks_install();
+    s_allocs = 0;
+    json_doc_t *probe = json_duplicate(doc);
+    int allocs = s_allocs;
+    hooks_reset();
+    TEST_ASSERT_NOT_NULL(probe);
+    json_free(probe);
+    TEST_ASSERT_GREATER_THAN_INT(0, allocs);
+
+    for (int i = 0; i < allocs; i++) {
+        hooks_install();
+        s_allocs = 0;
+        s_fail_at = i;
+        json_doc_t *copy = json_duplicate(doc);
+        hooks_reset();
+        TEST_ASSERT_NULL(copy);
+    }
+    json_free(doc);
 }

@@ -400,3 +400,20 @@ async def test_a_payload_too_wide_for_the_pane_is_explained_not_drawn():
         assert str(modal.query_one("#qr-raw").content) == payload
 
     await _run(_device(), body)
+
+
+async def test_a_payload_the_encoder_refuses_is_explained_not_drawn(monkeypatch):
+    """A device that did not enforce the ceiling can still send a payload past it
+    (`tools/qr.md` §Errors), so the modal must answer for a `None` code as firmly as
+    for one that is merely too wide: the explanation, and the raw text beside it."""
+    monkeypatch.setattr(qr, "encode", lambda payload, **_: None)
+
+    async def body(app, pilot):
+        modal = QrModal("x" * 4000, "text")
+        app.push_screen(modal)
+        await _await_screen(pilot, app, QrModal)
+        shown = str(modal.query_one("#qr-code").content)
+        assert "too large to draw" in shown
+        assert str(modal.query_one("#qr-raw").content) == "x" * 4000
+
+    await _run(_device(), body)

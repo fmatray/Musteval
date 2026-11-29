@@ -765,26 +765,113 @@ async def test_a_request_in_flight_fails_when_the_reader_ends():
     await session.close()
 
 
-async def test_a_device_that_refuses_the_keepalive_is_a_missed_pong():
-    """A device still pending its handshake answers `ping` with an `E_PROTOCOL`
-    `command.result`; a resolved future is not a live keepalive (`05` §4.2).
+async def test_a_device_that_refuses_the_keepalive_reconnects_at_once():
+    """`05-bridge.md` §4.2: a device still pending its handshake answers `ping`
+    with an `E_PROTOCOL` `command.result`. That is the handshake speaking, so the
+    link is already lost: the bridge re-handshakes on the first refusal instead of
+    spending four keepalives (40 s at the defaults) reporting refusals.
+
+    `DEGRADED` is the *silence* ladder — a pong that never comes — and must not be
+    entered here: the device answered, and what it said is that it is not
+    connected.
     """
+    hellos: list[str] = []
+
     def handler(line):
         frame = __import__("json").loads(line)
         if frame["type"] == "hello":
+            hellos.append(frame["id"])
             return [_ack(frame["id"])]
-        if frame["type"] == "ping":
+        if frame["type"] == "ping" and len(hellos) == 1:
             return [encode(Frame(type="command.result", id="d-9", ts=0,
-                                 body={"name": "ping", "ok": False, "error": {"code": "E_PROTOCOL", "message": "handshake required"}},
+                                 body={"name": frame["type"], "ok": False,
+                                       "error": {"code": "E_PROTOCOL", "message": "handshake required"}},
                                  reply_to=frame["id"]))]
         return []
 
     states = []
     session = Session(FakeTransport(on_write=handler),
-                      ping_interval=0.02, pong_timeout=0.02, ack_timeout=0.2, backoff=(9,))
+                      ping_interval=0.02, pong_timeout=0.02, ack_timeout=0.2, backoff=(0.01,))
     session.install_state_hook(states.append)
     await session.connect()
-    await asyncio.sleep(0.4)
-    assert LinkState.DEGRADED in states
-    assert states[-1] is LinkState.DOWN
+    for _ in range(100):
+        if len(hellos) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(hellos) == 2, "the refused ping must trigger a fresh hello"
+    assert LinkState.DEGRADED not in states
+    await session.close()
+
+
+async def test_a_refused_command_rehandshakes_instead_of_waiting_out_keepalives():
+    """`05-bridge.md` §4.2: `E_PROTOCOL` naming the outgoing *frame type* is the
+    handshake's state, not the handler's. A device that rebooted refuses every
+    type while it sits in `LINK_WAIT`, so the reply itself must end the link and
+    trigger a fresh `hello` — not four 10 s keepalives first, and not a protocol
+    error the reader has to decode. The request fails as `link lost`, which is the
+    outcome §4.2 already names for a device that cannot answer.
+    """
+    hellos: list[str] = []
+
+    def handler(line: bytes) -> list[bytes]:
+        frame = __import__("json").loads(line)
+        if frame["type"] == "hello":
+            hellos.append(frame["id"])
+            return [_ack(frame["id"])]
+        if len(hellos) == 1:
+            # `main.c`: the pre-handshake gate names the refusal after the type.
+            return [encode(Frame(type="command.result", id="d-2", ts=0,
+                                 body={"name": frame["type"], "ok": False,
+                                       "error": {"code": "E_PROTOCOL",
+                                                 "message": "handshake required"}},
+                                 reply_to=frame["id"]))]
+        return []
+
+    session = Session(FakeTransport(on_write=handler),
+                      **{**FAST, "ack_timeout": 2.0, "ping_interval": 99})
+    await session.connect()
+    started = time.monotonic()
+    with pytest.raises(SessionError, match="link lost"):
+        await session.request(
+            Frame(type="command", id=new_id("b"), ts=0,
+                  body={"name": "config.get", "args": {}})
+        )
+    assert time.monotonic() - started < 1.0
+    for _ in range(100):
+        if len(hellos) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(hellos) == 2, "the refusal must trigger a fresh hello"
+    await session.close()
+
+
+async def test_an_unknown_command_on_a_healthy_link_is_not_link_loss():
+    """The counterpart: a handler's own `E_PROTOCOL` names the *command*, so it
+    must surface to the caller and leave the session `CONNECTED`. Killing the
+    link on the error code alone would turn a typo into a dropped connection.
+    """
+    hellos: list[str] = []
+
+    def handler(line: bytes) -> list[bytes]:
+        frame = __import__("json").loads(line)
+        if frame["type"] == "hello":
+            hellos.append(frame["id"])
+            return [_ack(frame["id"])]
+        if frame["type"] == "command":
+            return [encode(Frame(type="command.result", id="d-3", ts=0,
+                                 body={"name": frame.get("name", frame["type"]), "ok": False,
+                                       "error": {"code": "E_PROTOCOL",
+                                                 "message": "unknown or unwired command"}},
+                                 reply_to=frame["id"]))]
+        return []
+
+    session = Session(FakeTransport(on_write=handler),
+                      **{**FAST, "ack_timeout": 2.0, "ping_interval": 99})
+    await session.connect()
+    reply = await session.request(
+        Frame(type="command", id=new_id("b"), ts=0, body={"name": "nope", "args": {}})
+    )
+    assert reply.body["error"]["code"] == "E_PROTOCOL"
+    assert session.state is LinkState.CONNECTED
+    assert len(hellos) == 1
     await session.close()
